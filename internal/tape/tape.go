@@ -53,11 +53,21 @@ func (e *Error) Error() string {
 
 // Build constructs a tape for a single JSON value. Trailing non-space is an error.
 func Build(data []byte, opts Options) ([]Node, error) {
+	return BuildInto(data, nil, opts)
+}
+
+// BuildInto is like Build but reuses dst capacity when non-nil.
+func BuildInto(data []byte, dst []Node, opts Options) ([]Node, error) {
 	opts = opts.withDefaults()
+	if dst == nil {
+		dst = make([]Node, 0, 16)
+	} else {
+		dst = dst[:0]
+	}
 	p := &parser{
-		data: data,
-		opts: opts,
-		nodes: make([]Node, 0, 16),
+		data:  data,
+		opts:  opts,
+		nodes: dst,
 	}
 	p.skipWS()
 	if p.i >= len(data) {

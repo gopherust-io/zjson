@@ -7,8 +7,9 @@ import (
 )
 
 func TestPackageCompiles(t *testing.T) {
-	_, err := zjson.Parse([]byte(`{}`))
-	if err == nil {
-		t.Fatal("expected stub error")
+	doc, err := zjson.Parse([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
 	}
+	doc.Release()
 }

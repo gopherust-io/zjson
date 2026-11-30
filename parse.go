@@ -1,19 +1,78 @@
 package zjson
 
+import (
+	"github.com/gopherust-io/zjson/internal/index"
+	"github.com/gopherust-io/zjson/internal/tape"
+	"github.com/gopherust-io/zjson/internal/unescape"
+)
+
 // Doc holds a parsed JSON document (input + tape).
 type Doc struct {
-	input []byte
-	// filled by later tasks
+	input    []byte
+	nodes    []tape.Node
+	escBuf   []byte
+	strCache map[int][]byte // unescaped string contents by tape index
+	idxBuf   []uint32
 }
 
 func (d *Doc) typAt(index int) Type {
-	_ = index
-	return TypeInvalid
+	if index < 0 || index >= len(d.nodes) {
+		return TypeInvalid
+	}
+	return mapTapeType(d.nodes[index].Type)
 }
 
 func (d *Doc) rawAt(index int) []byte {
-	_ = index
-	return nil
+	if index < 0 || index >= len(d.nodes) {
+		return nil
+	}
+	n := d.nodes[index]
+	switch n.Type {
+	case tape.String:
+		if cached, ok := d.strCache[index]; ok {
+			return cached
+		}
+		raw := d.input[n.Start:n.End]
+		out, newBuf, err := unescape.String(raw, d.escBuf)
+		if err != nil {
+			return nil
+		}
+		d.escBuf = newBuf
+		// If out aliases input, return it directly (zero-copy).
+		// If out aliases escBuf, copy into cache so later unescapes don't clobber.
+		if len(out) > 0 && len(d.escBuf) > 0 && &out[0] == &d.escBuf[0] {
+			cp := append([]byte(nil), out...)
+			if d.strCache == nil {
+				d.strCache = make(map[int][]byte)
+			}
+			d.strCache[index] = cp
+			return cp
+		}
+		return out
+	case tape.Object, tape.Array, tape.Number, tape.Bool, tape.Null:
+		return d.input[n.Start:n.End]
+	default:
+		return nil
+	}
+}
+
+func mapTapeType(t tape.Type) Type {
+	switch t {
+	case tape.Null:
+		return TypeNull
+	case tape.Bool:
+		return TypeBool
+	case tape.Number:
+		return TypeNumber
+	case tape.String:
+		return TypeString
+	case tape.Object:
+		return TypeObject
+	case tape.Array:
+		return TypeArray
+	default:
+		return TypeInvalid
+	}
 }
 
 // Parse parses JSON bytes into a Doc.
@@ -26,6 +85,50 @@ func ParseBytes(data []byte) (*Doc, error) {
 	if len(data) == 0 {
 		return nil, &Error{Offset: 0, Kind: KindEOF, Msg: "empty input"}
 	}
-	// Stub: full parse wired in later tasks.
-	return nil, &Error{Offset: 0, Kind: KindSyntax, Msg: "not implemented"}
+	d := acquireDoc()
+	d.input = data
+	d.idxBuf = d.idxBuf[:0]
+	var err error
+	d.idxBuf, err = index.Default().Index(data, d.idxBuf)
+	if err != nil {
+		off := 0
+		if ie, ok := err.(interface{ Offset() int }); ok {
+			off = ie.Offset()
+		}
+		d.Release()
+		return nil, &Error{Offset: off, Kind: KindSyntax, Msg: err.Error()}
+	}
+	nodes, err := tape.BuildInto(data, d.nodes, tape.Options{})
+	if err != nil {
+		d.Release()
+		return nil, mapTapeErr(err)
+	}
+	d.nodes = nodes
+	return d, nil
+}
+
+func mapTapeErr(err error) error {
+	if te, ok := err.(*tape.Error); ok {
+		kind := KindSyntax
+		switch te.Msg {
+		case "max depth exceeded":
+			kind = KindDepth
+		case "max nodes exceeded":
+			kind = KindOverflow
+		case "truncated escape", "invalid escape", "truncated unicode escape", "invalid unicode escape":
+			kind = KindEscape
+		case "empty input", "unexpected end":
+			kind = KindEOF
+		}
+		return &Error{Offset: te.Offset, Kind: kind, Msg: te.Msg}
+	}
+	return &Error{Offset: 0, Kind: KindSyntax, Msg: err.Error()}
+}
+
+// Root returns the root value.
+func (d *Doc) Root() Value {
+	if d == nil || len(d.nodes) == 0 {
+		return Value{index: -1}
+	}
+	return Value{doc: d, index: 0}
 }

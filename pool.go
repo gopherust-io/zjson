@@ -17,6 +17,10 @@ func (d *Doc) Release() {
 
 func (d *Doc) reset() {
 	d.input = nil
+	d.nodes = d.nodes[:0]
+	d.escBuf = d.escBuf[:0]
+	d.idxBuf = d.idxBuf[:0]
+	clear(d.strCache)
 }
 
 func acquireDoc() *Doc {

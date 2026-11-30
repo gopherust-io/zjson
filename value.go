@@ -1,5 +1,11 @@
 package zjson
 
+import (
+	"strconv"
+
+	"github.com/gopherust-io/zjson/internal/tape"
+)
+
 // Type is the JSON type of a Value.
 type Type int
 
@@ -52,7 +58,8 @@ func (v Value) Type() Type {
 }
 
 // Raw returns a zero-copy view of the value bytes (lifetime tied to Doc).
-// For strings, returns the unescaped content (may point into Doc's buffer).
+// For strings without escapes, this is the inner quoted content in the input.
+// For strings with escapes, content may be cached on the Doc.
 func (v Value) Raw() []byte {
 	if !v.Exists() {
 		return nil
@@ -60,11 +67,91 @@ func (v Value) Raw() []byte {
 	return v.doc.rawAt(v.index)
 }
 
-// String returns an owned copy of the value as a string.
+// String returns an owned copy of the value as text.
+// For JSON strings this is the unescaped content; for other types, the raw token.
 func (v Value) String() string {
 	b := v.Raw()
 	if b == nil {
 		return ""
 	}
 	return string(b)
+}
+
+// Bytes returns an owned copy of Raw.
+func (v Value) Bytes() []byte {
+	b := v.Raw()
+	if b == nil {
+		return nil
+	}
+	return append([]byte(nil), b...)
+}
+
+// Bool returns the boolean value.
+func (v Value) Bool() (bool, bool) {
+	if v.Type() != TypeBool {
+		return false, false
+	}
+	raw := v.Raw()
+	if string(raw) == "true" {
+		return true, true
+	}
+	if string(raw) == "false" {
+		return false, true
+	}
+	return false, false
+}
+
+// Int returns a signed integer parsed from a number.
+func (v Value) Int() (int64, bool) {
+	if v.Type() != TypeNumber {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(string(v.Raw()), 10, 64)
+	return n, err == nil
+}
+
+// Uint returns an unsigned integer parsed from a number.
+func (v Value) Uint() (uint64, bool) {
+	if v.Type() != TypeNumber {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(string(v.Raw()), 10, 64)
+	return n, err == nil
+}
+
+// Float returns a float parsed from a number.
+func (v Value) Float() (float64, bool) {
+	if v.Type() != TypeNumber {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(string(v.Raw()), 64)
+	return n, err == nil
+}
+
+// Len returns object pair count or array length.
+func (v Value) Len() int {
+	if !v.Exists() {
+		return 0
+	}
+	n := v.doc.nodes[v.index]
+	if n.Type == tape.Object || n.Type == tape.Array {
+		return int(n.Size)
+	}
+	return 0
+}
+
+// Index returns the i-th array element.
+func (v Value) Index(i int) Value {
+	if v.Type() != TypeArray || i < 0 {
+		return Value{index: -1}
+	}
+	n := v.doc.nodes[v.index]
+	if i >= int(n.Size) {
+		return Value{index: -1}
+	}
+	child := v.index + 1
+	for k := 0; k < i; k++ {
+		child = int(v.doc.nodes[child].Jump)
+	}
+	return Value{doc: v.doc, index: child}
 }
