@@ -11,7 +11,6 @@ type Doc struct {
 	nodes    []tape.Node
 	escBuf   []byte
 	strCache map[int][]byte // unescaped string contents by tape index
-	idxBuf   []uint32
 }
 
 func (d *Doc) typAt(index int) Type {
