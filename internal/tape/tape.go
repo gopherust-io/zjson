@@ -2,6 +2,7 @@
 package tape
 
 import (
+	"bytes"
 	"fmt"
 	"unicode/utf8"
 
@@ -65,7 +66,7 @@ func Build(data []byte, opts Options) ([]Node, error) {
 func BuildInto(data []byte, dst []Node, opts Options) ([]Node, error) {
 	opts = opts.withDefaults()
 	if dst == nil {
-		dst = make([]Node, 0, 16)
+		dst = make([]Node, 0, 64)
 	} else {
 		dst = dst[:0]
 	}
@@ -245,18 +246,52 @@ func (p *parser) parseString() error {
 		return p.err("expected string")
 	}
 	p.i++
-	for p.i < len(p.data) {
-		c := p.data[p.i]
-		if c == '"' {
-			p.i++
-			raw := p.data[start:p.i]
-			if err := validateJSONString(raw); err != nil {
+	// Fast path: no backslashes before the next quote.
+	if rel := bytes.IndexByte(p.data[p.i:], '"'); rel >= 0 {
+		seg := p.data[p.i : p.i+rel]
+		if bytes.IndexByte(seg, '\\') < 0 {
+			nonASCII := false
+			for _, c := range seg {
+				if c < 0x20 {
+					return p.err("unescaped control character")
+				}
+				if c >= 0x80 {
+					nonASCII = true
+				}
+			}
+			if err := validateStringContent(seg, false, nonASCII); err != nil {
 				return &Error{Offset: start, Msg: err.Error()}
 			}
+			end := p.i + rel + 1
+			p.i = end
 			p.push(Node{
 				Type:  String,
 				Start: uint32(start),
-				End:   uint32(p.i),
+				End:   uint32(end),
+				Jump:  uint32(len(p.nodes) + 1),
+			})
+			return nil
+		}
+	}
+	return p.parseStringSlow(start)
+}
+
+func (p *parser) parseStringSlow(start int) error {
+	hasU := false
+	nonASCII := false
+	for p.i < len(p.data) {
+		c := p.data[p.i]
+		if c == '"' {
+			end := p.i + 1
+			inner := p.data[start+1 : p.i]
+			if err := validateStringContent(inner, hasU, nonASCII); err != nil {
+				return &Error{Offset: start, Msg: err.Error()}
+			}
+			p.i = end
+			p.push(Node{
+				Type:  String,
+				Start: uint32(start),
+				End:   uint32(end),
 				Jump:  uint32(len(p.nodes) + 1),
 			})
 			return nil
@@ -266,11 +301,11 @@ func (p *parser) parseString() error {
 			if p.i >= len(p.data) {
 				return p.err("truncated escape")
 			}
-			// defer full escape validation to unescape; accept JSON escape starters
 			switch p.data[p.i] {
 			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
 				p.i++
 			case 'u':
+				hasU = true
 				if p.i+4 >= len(p.data) {
 					return p.err("truncated unicode escape")
 				}
@@ -288,6 +323,9 @@ func (p *parser) parseString() error {
 		}
 		if c < 0x20 {
 			return p.err("unescaped control character")
+		}
+		if c >= 0x80 {
+			nonASCII = true
 		}
 		p.i++
 	}
@@ -360,12 +398,18 @@ func isHex(c byte) bool {
 	return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
-func validateJSONString(raw []byte) error {
-	out, _, err := unescape.String(raw, nil)
-	if err != nil {
-		return err
+func validateStringContent(inner []byte, hasU, nonASCII bool) error {
+	if hasU {
+		out, _, err := unescape.Inner(inner, nil)
+		if err != nil {
+			return err
+		}
+		if !utf8.Valid(out) {
+			return fmt.Errorf("invalid utf-8")
+		}
+		return nil
 	}
-	if !utf8.Valid(out) {
+	if nonASCII && !utf8.Valid(inner) {
 		return fmt.Errorf("invalid utf-8")
 	}
 	return nil

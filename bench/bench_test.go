@@ -36,7 +36,16 @@ func BenchmarkPathGet_Tiny(b *testing.B) {
 func BenchmarkParseGet_Medium(b *testing.B) {
 	data := bench.Medium
 	path := "user.meta.score"
-	b.Run("zjson", func(b *testing.B) {
+	b.Run("zjson_stream", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			v := zjson.Get(data, path)
+			if !v.Exists() {
+				b.Fatal("missing")
+			}
+		}
+	})
+	b.Run("zjson_dom", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
 			doc, err := zjson.Parse(data)

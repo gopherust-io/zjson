@@ -94,8 +94,6 @@ func parseBytes(data []byte, pooled bool) (*Doc, error) {
 		d = &Doc{}
 	}
 	d.input = data
-	// Stage1 structural index (internal/index) is ready for SIMD acceleration
-	// but not yet consumed by the tape builder; skipping avoids a double scan.
 	nodes, err := tape.BuildInto(data, d.nodes, tape.Options{})
 	if err != nil {
 		if pooled {

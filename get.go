@@ -1,15 +1,52 @@
 package zjson
 
-import "github.com/gopherust-io/zjson/internal/path"
+import (
+	"github.com/gopherust-io/zjson/internal/path"
+	"github.com/gopherust-io/zjson/internal/stream"
+)
 
-// Get parses data and returns the value at path.
-// The returned Value retains the parsed document; prefer Doc.Get for hot paths.
+// Get resolves path without building a full DOM (streaming).
+// Returned Raw/String views alias data for the lifetime of data.
 func Get(data []byte, pathStr string) Value {
-	doc, err := parseBytes(data, false)
-	if err != nil {
+	r := stream.Get(data, pathStr)
+	if !r.OK {
 		return Value{index: -1}
 	}
-	return doc.Get(pathStr)
+	if r.Length {
+		return Value{
+			inline: true,
+			length: true,
+			inData: data,
+			inTyp:  TypeNumber,
+			inLen:  r.Len,
+		}
+	}
+	return Value{
+		inline:  true,
+		inData:  data,
+		inTyp:   mapStreamType(r.Typ),
+		inStart: r.Start,
+		inEnd:   r.End,
+	}
+}
+
+func mapStreamType(t stream.Type) Type {
+	switch t {
+	case stream.Null:
+		return TypeNull
+	case stream.Bool:
+		return TypeBool
+	case stream.Number:
+		return TypeNumber
+	case stream.String:
+		return TypeString
+	case stream.Object:
+		return TypeObject
+	case stream.Array:
+		return TypeArray
+	default:
+		return TypeInvalid
+	}
 }
 
 // Get returns the value at path within the document.

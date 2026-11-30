@@ -24,7 +24,11 @@ func String(s []byte, buf []byte) ([]byte, []byte, error) {
 	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
 		return nil, buf, &Error{Offset: 0, Msg: "not a JSON string"}
 	}
-	inner := s[1 : len(s)-1]
+	return Inner(s[1:len(s)-1], buf)
+}
+
+// Inner unescapes JSON string contents (no surrounding quotes).
+func Inner(inner []byte, buf []byte) ([]byte, []byte, error) {
 	if !needsUnescape(inner) {
 		return inner, buf, nil
 	}
