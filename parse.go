@@ -80,12 +80,21 @@ func Parse(data []byte) (*Doc, error) {
 	return ParseBytes(data)
 }
 
-// ParseBytes parses JSON bytes into a Doc.
+// ParseBytes parses JSON bytes into a Doc from the pool. Call Release when done.
 func ParseBytes(data []byte) (*Doc, error) {
+	return parseBytes(data, true)
+}
+
+func parseBytes(data []byte, pooled bool) (*Doc, error) {
 	if len(data) == 0 {
 		return nil, &Error{Offset: 0, Kind: KindEOF, Msg: "empty input"}
 	}
-	d := acquireDoc()
+	var d *Doc
+	if pooled {
+		d = acquireDoc()
+	} else {
+		d = &Doc{}
+	}
 	d.input = data
 	d.idxBuf = d.idxBuf[:0]
 	var err error
@@ -95,12 +104,16 @@ func ParseBytes(data []byte) (*Doc, error) {
 		if ie, ok := err.(interface{ Offset() int }); ok {
 			off = ie.Offset()
 		}
-		d.Release()
+		if pooled {
+			d.Release()
+		}
 		return nil, &Error{Offset: off, Kind: KindSyntax, Msg: err.Error()}
 	}
 	nodes, err := tape.BuildInto(data, d.nodes, tape.Options{})
 	if err != nil {
-		d.Release()
+		if pooled {
+			d.Release()
+		}
 		return nil, mapTapeErr(err)
 	}
 	d.nodes = nodes

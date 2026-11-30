@@ -40,8 +40,9 @@ func (t Type) String() string {
 
 // Value is a handle into a Doc's tape. It does not own memory.
 type Value struct {
-	doc   *Doc
-	index int // tape index; -1 if missing
+	doc    *Doc
+	index  int  // tape index; -1 if missing
+	length bool // true when path ended with # (container length)
 }
 
 // Exists reports whether the value was found.
@@ -50,9 +51,13 @@ func (v Value) Exists() bool {
 }
 
 // Type returns the JSON type, or TypeInvalid if missing.
+// Length queries (#) are exposed as TypeNumber.
 func (v Value) Type() Type {
 	if !v.Exists() {
 		return TypeInvalid
+	}
+	if v.length {
+		return TypeNumber
 	}
 	return v.doc.typAt(v.index)
 }
@@ -60,8 +65,12 @@ func (v Value) Type() Type {
 // Raw returns a zero-copy view of the value bytes (lifetime tied to Doc).
 // For strings without escapes, this is the inner quoted content in the input.
 // For strings with escapes, content may be cached on the Doc.
+// For length queries, Raw is nil; use Int/String.
 func (v Value) Raw() []byte {
 	if !v.Exists() {
+		return nil
+	}
+	if v.length {
 		return nil
 	}
 	return v.doc.rawAt(v.index)
@@ -69,7 +78,11 @@ func (v Value) Raw() []byte {
 
 // String returns an owned copy of the value as text.
 // For JSON strings this is the unescaped content; for other types, the raw token.
+// For # length queries, returns the decimal length.
 func (v Value) String() string {
+	if v.length {
+		return strconv.Itoa(v.Len())
+	}
 	b := v.Raw()
 	if b == nil {
 		return ""
@@ -103,6 +116,9 @@ func (v Value) Bool() (bool, bool) {
 
 // Int returns a signed integer parsed from a number.
 func (v Value) Int() (int64, bool) {
+	if v.length {
+		return int64(v.containerLen()), true
+	}
 	if v.Type() != TypeNumber {
 		return 0, false
 	}
@@ -133,6 +149,13 @@ func (v Value) Len() int {
 	if !v.Exists() {
 		return 0
 	}
+	if v.length {
+		return v.containerLen()
+	}
+	return v.containerLen()
+}
+
+func (v Value) containerLen() int {
 	n := v.doc.nodes[v.index]
 	if n.Type == tape.Object || n.Type == tape.Array {
 		return int(n.Size)
