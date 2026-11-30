@@ -1,7 +1,12 @@
 // Package tape builds a zero-copy JSON tape from input bytes.
 package tape
 
-import "fmt"
+import (
+	"fmt"
+	"unicode/utf8"
+
+	"github.com/gopherust-io/zjson/internal/unescape"
+)
 
 // Type of a tape node.
 type Type uint8
@@ -33,7 +38,7 @@ type Options struct {
 
 func (o Options) withDefaults() Options {
 	if o.MaxDepth <= 0 {
-		o.MaxDepth = 128
+		o.MaxDepth = 512
 	}
 	if o.MaxNodes <= 0 {
 		o.MaxNodes = 1_000_000
@@ -244,6 +249,10 @@ func (p *parser) parseString() error {
 		c := p.data[p.i]
 		if c == '"' {
 			p.i++
+			raw := p.data[start:p.i]
+			if err := validateJSONString(raw); err != nil {
+				return &Error{Offset: start, Msg: err.Error()}
+			}
 			p.push(Node{
 				Type:  String,
 				Start: uint32(start),
@@ -349,4 +358,15 @@ func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 func isHex(c byte) bool {
 	return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func validateJSONString(raw []byte) error {
+	out, _, err := unescape.String(raw, nil)
+	if err != nil {
+		return err
+	}
+	if !utf8.Valid(out) {
+		return fmt.Errorf("invalid utf-8")
+	}
+	return nil
 }

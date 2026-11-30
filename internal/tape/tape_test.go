@@ -75,7 +75,7 @@ func TestBuildInvalid(t *testing.T) {
 }
 
 func TestMaxDepth(t *testing.T) {
-	_, err := tape.Build([]byte(`[[[[[]]]]]`), tape.Options{MaxDepth: 2})
+	_, err := tape.Build([]byte(`[[[[]]]]`), tape.Options{MaxDepth: 2})
 	if err == nil {
 		t.Fatal("expected depth error")
 	}
