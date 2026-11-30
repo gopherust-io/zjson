@@ -2,13 +2,19 @@ package bench_test
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"testing"
 
+	"github.com/bytedance/sonic"
+	gojson "github.com/goccy/go-json"
 	"github.com/gopherust-io/zjson"
 	"github.com/gopherust-io/zjson/bench"
+	jsoniter "github.com/json-iterator/go"
 	"github.com/tidwall/gjson"
 	"github.com/valyala/fastjson"
 )
+
+var jsoniterAPI = jsoniter.ConfigCompatibleWithStandardLibrary
 
 func BenchmarkPathGet_Tiny(b *testing.B) {
 	data := bench.Tiny
@@ -27,6 +33,24 @@ func BenchmarkPathGet_Tiny(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			v := gjson.GetBytes(data, path)
 			if !v.Exists() {
+				b.Fatal("missing")
+			}
+		}
+	})
+	b.Run("sonic", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			n, err := sonic.Get(data, path)
+			if err != nil || !n.Exists() {
+				b.Fatal("missing")
+			}
+		}
+	})
+	b.Run("jsoniter", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			v := jsoniter.Get(data, path)
+			if v.ValueType() == jsoniter.InvalidValue {
 				b.Fatal("missing")
 			}
 		}
@@ -82,6 +106,24 @@ func BenchmarkParseGet_Medium(b *testing.B) {
 			}
 		}
 	})
+	b.Run("sonic", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			n, err := sonic.Get(data, "user", "meta", "score")
+			if err != nil || !n.Exists() {
+				b.Fatal("missing")
+			}
+		}
+	})
+	b.Run("jsoniter", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			v := jsoniter.Get(data, "user", "meta", "score")
+			if v.ValueType() == jsoniter.InvalidValue {
+				b.Fatal("missing")
+			}
+		}
+	})
 }
 
 func BenchmarkValidate_Large(b *testing.B) {
@@ -117,6 +159,33 @@ func BenchmarkValidate_Large(b *testing.B) {
 			}
 		}
 	})
+	b.Run("sonic", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(data)))
+		for i := 0; i < b.N; i++ {
+			if !sonic.Valid(data) {
+				b.Fatal("invalid")
+			}
+		}
+	})
+	b.Run("goccy", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(data)))
+		for i := 0; i < b.N; i++ {
+			if !gojson.Valid(data) {
+				b.Fatal("invalid")
+			}
+		}
+	})
+	b.Run("jsoniter", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(data)))
+		for i := 0; i < b.N; i++ {
+			if !jsoniterAPI.Valid(data) {
+				b.Fatal("invalid")
+			}
+		}
+	})
 }
 
 func BenchmarkUnmarshalMap_Medium(b *testing.B) {
@@ -126,6 +195,42 @@ func BenchmarkUnmarshalMap_Medium(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			var m map[string]any
 			if err := json.Unmarshal(data, &m); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("encoding_json_v2", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var m map[string]any
+			if err := jsonv2.Unmarshal(data, &m); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("sonic", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var m map[string]any
+			if err := sonic.Unmarshal(data, &m); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("jsoniter", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var m map[string]any
+			if err := jsoniterAPI.Unmarshal(data, &m); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("goccy", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var m map[string]any
+			if err := gojson.Unmarshal(data, &m); err != nil {
 				b.Fatal(err)
 			}
 		}
