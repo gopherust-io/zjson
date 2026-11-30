@@ -1,19 +1,12 @@
 package tape
 
 // Validate checks that data is a single JSON value with no trailing junk.
-// It does not allocate a tape.
+// It does not allocate a tape (single-pass recursive validator).
 func Validate(data []byte, opts Options) error {
-	return ValidateIndexed(data, nil, opts)
-}
-
-// ValidateIndexed is like Validate but uses structural offsets for string ends
-// when structural is non-nil (from internal/index).
-func ValidateIndexed(data []byte, structural []uint32, opts Options) error {
 	opts = opts.withDefaults()
 	p := &parser{
 		data:   data,
 		opts:   opts,
-		st:     structural,
 		record: false,
 	}
 	p.skipWS()
@@ -28,4 +21,12 @@ func ValidateIndexed(data []byte, structural []uint32, opts Options) error {
 		return &Error{Offset: p.i, Msg: "trailing data"}
 	}
 	return nil
+}
+
+// ValidateIndexed validates using a structural index (stage2 cursor).
+func ValidateIndexed(data []byte, structural []uint32, opts Options) error {
+	if structural == nil {
+		return Validate(data, opts)
+	}
+	return Stage2Validate(data, structural, opts)
 }

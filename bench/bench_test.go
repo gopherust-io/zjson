@@ -137,11 +137,31 @@ func BenchmarkValidate_Large(b *testing.B) {
 			}
 		}
 	})
+	b.Run("zjson_valid_stage2", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(data)))
+		for i := 0; i < b.N; i++ {
+			if !zjson.ValidStage2(data) {
+				b.Fatal("invalid")
+			}
+		}
+	})
 	b.Run("zjson_parse", func(b *testing.B) {
 		b.ReportAllocs()
 		b.SetBytes(int64(len(data)))
 		for i := 0; i < b.N; i++ {
 			doc, err := zjson.Parse(data)
+			if err != nil {
+				b.Fatal(err)
+			}
+			doc.Release()
+		}
+	})
+	b.Run("zjson_parse_stage2", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(data)))
+		for i := 0; i < b.N; i++ {
+			doc, err := zjson.ParseStage2(data)
 			if err != nil {
 				b.Fatal(err)
 			}

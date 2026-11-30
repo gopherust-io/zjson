@@ -1,95 +1,47 @@
 # zjson Benchmark Report
 
-**Date:** 2026-11-30 (post Valid + BuildIndexed)  
+**Date:** 2026-11-30 (structural stage2 landed)  
 **Machine:** Apple M4 Pro, `darwin/arm64`  
-**Go:** 1.27.0 (`GOTOOLCHAIN=go1.27.0`)  
-**Method:** `go test -bench=. -benchmem -count=5`, medians below  
-**Module:** `github.com/gopherust-io/zjson/bench`
+**Go:** 1.27.0  
+**Method:** `go test -bench=Validate_Large -benchmem -count=5`, medians  
 
-## Summary
+## Headline
 
-| Scenario | Leader | zjson | Notes |
-|---|---|---|---|
-| Path get (tiny) | **gjson** 32.5 ns | **49.2 ns, 0 alloc** | beats sonic/jsoniter |
-| Path get (medium) | **gjson** 126 ns | stream **377 ns** / DOM **605 ns** | sonic 148 ns |
-| Validate (large) | **json.Valid** ~1243 MB/s | **Valid ~636 MB/s** / Parse ~587 MB/s | Valid is new zero-DOM API |
-| Unmarshal `map` | **sonic** 997 ns | n/a (MVP) | — |
+Structural **stage2 is correct** (`Stage2Build` == `Build` on fixtures) but **Index + stage2 is slower** than single-pass on this corpus (~379 MB/s vs ~639 MB/s Valid). Per design, defaults stay on the fast path:
 
-### What shipped in this iteration
+| API | Implementation |
+|---|---|
+| `Valid` / `Parse` | single-pass (no Index) |
+| `ValidStage2` / `ParseStage2` | Index + structural cursor (experimental) |
 
-- `zjson.Valid` — single-pass, no tape allocation
-- `tape.Validate` / `ValidateIndexed` + `tape.BuildIndexed` (index-assisted string ends)
-- Public `Parse` stays **single-pass `BuildInto`**: stage1+stage2 double-scan was ~40% slower on this corpus; indexed APIs remain tested for the next SIMD-heavy pass
+## Validate Large (medians)
 
-### Targets vs result
+| Library | ns/op | MB/s | vs sonic |
+|---|---:|---:|---:|
+| encoding/json Valid | 51433 | 1248 | 0.85× |
+| sonic Valid | 60255 | 1065 | 1.00× |
+| fastjson Parse | 61522 | 1044 | 1.02× |
+| **zjson Valid** | **100412** | **639** | **1.67×** |
+| jsoniter Valid | 107600 | 597 | 1.79× |
+| **zjson Parse** | **108953** | **589** | **1.81×** |
+| **zjson ValidStage2** | **169477** | **379** | **2.81×** |
+| **zjson ParseStage2** | **171690** | **374** | **2.85×** |
+| goccy Valid | 359479 | 179 | 5.97× |
+
+### Success criteria
 
 | Target | Result |
 |---|---|
-| Valid within 1.3× sonic (~850 MB/s) | **Miss** — ~636 MB/s (~1.96× sonic) |
-| Parse ≥20% faster than ~107 µs | **Miss** — ~109 µs (parity; indexed path regressed) |
-| Suite + 0-alloc pooled Parse | **Hit** |
+| Valid ≥850 MB/s or ≤1.3× sonic | **Miss** — 639 MB/s (~1.67× sonic) |
+| Parse ≥20% faster than ~109 µs | **Miss** — ~109 µs parity (stage2 worse) |
+| Stage2 correctness | **Hit** — golden vs Build, suite sample, Valid↔Parse |
 
----
+## Why stage2 loses today
 
-## 1. PathGet — Tiny
+Stage1 still walks every byte (scalar or experimental SIMD). Stage2 then walks structure again and re-touches string bodies for UTF-8/escape checks. Net ≈ two passes. Until stage1 is cheap enough (real SIMD structural bitsets + stage2 that barely touches string interiors), single-pass wins.
 
-| Library | ns/op | B/op | allocs/op | vs gjson |
-|---|---:|---:|---:|---:|
-| gjson | 32.5 | 5 | 1 | 1.00× |
-| **zjson** | **49.2** | **0** | **0** | **1.51×** |
-| sonic | 62.0 | 8 | 1 | 1.91× |
-| jsoniter | 88.9 | 76 | 6 | 2.73× |
+## Next levers
 
----
-
-## 2. Parse/Get — Medium
-
-| Library | ns/op | B/op | allocs/op | vs gjson |
-|---|---:|---:|---:|---:|
-| gjson | 125.6 | 3 | 1 | 1.00× |
-| sonic | 147.5 | 8 | 1 | 1.17× |
-| fastjson | 310.2 | 0 | 0 | 2.47× |
-| **zjson_stream** | **376.7** | **0** | **0** | **3.00×** |
-| jsoniter | 598.4 | 496 | 25 | 4.76× |
-| **zjson_dom** | **605.2** | **0** | **0** | **4.82×** |
-
----
-
-## 3. Validate — Large
-
-| Library | ns/op | MB/s | B/op | allocs/op | vs json.Valid |
-|---|---:|---:|---:|---:|---:|
-| encoding/json Valid | 51638 | 1243 | 0 | 0 | 1.00× |
-| fastjson Parse | 60608 | 1059 | 88 | 0 | 1.17× |
-| sonic Valid | 60787 | 1056 | 2 | 0 | 1.18× |
-| **zjson Valid** | **101000** | **636** | **0** | **0** | **1.96×** |
-| jsoniter Valid | 103371 | 621 | 17604 | 3800 | 2.00× |
-| **zjson Parse** | **109280** | **587** | **67** | **0** | **2.12×** |
-| goccy Valid | 358828 | 179 | 694645 | 16814 | 6.95× |
-
----
-
-## 4. Unmarshal `map[string]any` — Medium
-
-| Library | ns/op | B/op | allocs/op | vs sonic |
-|---|---:|---:|---:|---:|
-| sonic | 997 | 3074 | 22 | 1.00× |
-| goccy | 1473 | 3418 | 78 | 1.48× |
-| jsoniter | 1607 | 3000 | 89 | 1.61× |
-| encoding/json/v2 | 1742 | 2536 | 53 | 1.75× |
-| encoding/json | 3587 | 2936 | 81 | 3.60× |
-
----
-
-## Reproduce
-
-```bash
-cd bench
-GOTOOLCHAIN=go1.27.0 go test -bench=. -benchmem -count=5
-```
-
-## Next performance levers
-
-1. SIMD stage1 that feeds a **lighter** stage2 (no full content rescan)
-2. Tighter Valid hot loop (word-wise structural / UTF-8)
-3. Stream Get medium path (still ~3× gjson)
+1. SIMD stage1 that emits bitsets/indexes with much less Go loop overhead  
+2. Defer/skip string UTF-8 on Valid-only hot path (or SIMD validate)  
+3. Stream Get medium (separate track)

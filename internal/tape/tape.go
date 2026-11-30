@@ -67,27 +67,23 @@ func BuildInto(data []byte, dst []Node, opts Options) ([]Node, error) {
 	return BuildIndexed(data, nil, dst, opts)
 }
 
-// BuildIndexed builds a tape, using structural offsets to jump string ends when
-// structural is non-nil (from internal/index).
+// BuildIndexed builds a tape from a structural index (stage2 cursor).
+// If structural is nil, falls back to single-pass BuildInto logic via the
+// recursive parser.
 func BuildIndexed(data []byte, structural []uint32, dst []Node, opts Options) ([]Node, error) {
-	opts = opts.withDefaults()
-	need := 64
-	if n := len(structural)/2 + 8; n > need {
-		need = n
+	if structural != nil {
+		return Stage2Build(data, structural, dst, opts)
 	}
+	opts = opts.withDefaults()
 	if dst == nil {
-		dst = make([]Node, 0, need)
+		dst = make([]Node, 0, 64)
 	} else {
 		dst = dst[:0]
-		if cap(dst) < need {
-			dst = make([]Node, 0, need)
-		}
 	}
 	p := &parser{
 		data:   data,
 		opts:   opts,
 		nodes:  dst,
-		st:     structural,
 		record: true,
 	}
 	p.skipWS()

@@ -15,7 +15,8 @@ var idxPool = sync.Pool{
 }
 
 // Valid reports whether data is a single valid JSON value.
-// Uses a single-pass validator with no tape allocation.
+// Uses the faster single-pass validator (no tape). Stage2 (Index+cursor) is
+// available via ValidStage2 for experiments; on current workloads it is slower.
 func Valid(data []byte) bool {
 	if len(data) == 0 {
 		return false
@@ -23,8 +24,8 @@ func Valid(data []byte) bool {
 	return tape.Validate(data, tape.Options{}) == nil
 }
 
-// validIndexed is the index-assisted path (used in tests / experiments).
-func validIndexed(data []byte) bool {
+// ValidStage2 validates via structural index + stage2 cursor.
+func ValidStage2(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
@@ -37,7 +38,7 @@ func validIndexed(data []byte) bool {
 		idxPool.Put(bp)
 		return false
 	}
-	err = tape.ValidateIndexed(data, idx, tape.Options{})
+	err = tape.Stage2Validate(data, idx, tape.Options{})
 	*bp = idx
 	idxPool.Put(bp)
 	return err == nil

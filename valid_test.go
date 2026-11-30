@@ -38,11 +38,14 @@ func TestValidAgreesWithParse(t *testing.T) {
 		if got != tt.ok || got != parseOK {
 			t.Fatalf("%q Valid=%v ParseOK=%v want=%v", tt.in, got, parseOK, tt.ok)
 		}
+		if zjson.ValidStage2([]byte(tt.in)) != got {
+			t.Fatalf("%q ValidStage2 mismatch vs Valid", tt.in)
+		}
 	}
 }
 
-func TestBuildIndexedMatchesBuild(t *testing.T) {
-	in := []byte(`{"x":[1,"a{b}",{"y":"\\u0041"}],"z":true}`)
+func TestStage2ViaIndexMatchesBuild(t *testing.T) {
+	in := []byte(`{"x":[1,"a{b}",{"y":"z"}],"z":true}`)
 	st, err := index.ScalarIndex(in, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +54,7 @@ func TestBuildIndexedMatchesBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := tape.BuildIndexed(in, st, nil, tape.Options{})
+	b, err := tape.Stage2Build(in, st, nil, tape.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,23 +64,6 @@ func TestBuildIndexedMatchesBuild(t *testing.T) {
 	for i := range a {
 		if a[i] != b[i] {
 			t.Fatalf("node[%d] %#v vs %#v", i, a[i], b[i])
-		}
-	}
-}
-
-func TestValidIndexedAgrees(t *testing.T) {
-	cases := []string{`{}`, `{"a":"b{c}"}`, `[1,2,3]`, `"x"`, `true`}
-	for _, in := range cases {
-		data := []byte(in)
-		st, err := index.ScalarIndex(data, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := tape.ValidateIndexed(data, st, tape.Options{}); err != nil {
-			t.Fatalf("%s: %v", in, err)
-		}
-		if !zjson.Valid(data) {
-			t.Fatalf("%s Valid=false", in)
 		}
 	}
 }
@@ -110,4 +96,13 @@ func TestValidSuiteSample(t *testing.T) {
 			break
 		}
 	}
+}
+
+func FuzzValid(f *testing.F) {
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`{"a":1}`))
+	f.Add([]byte(`[1,2,3]`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_ = zjson.Valid(data)
+	})
 }

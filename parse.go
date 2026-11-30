@@ -1,6 +1,7 @@
 package zjson
 
 import (
+	"github.com/gopherust-io/zjson/internal/index"
 	"github.com/gopherust-io/zjson/internal/tape"
 	"github.com/gopherust-io/zjson/internal/unescape"
 )
@@ -9,8 +10,9 @@ import (
 type Doc struct {
 	input    []byte
 	nodes    []tape.Node
+	idxBuf   []uint32
 	escBuf   []byte
-	strCache map[int][]byte // unescaped string contents by tape index
+	strCache map[int][]byte
 }
 
 func (d *Doc) typAt(index int) Type {
@@ -77,8 +79,36 @@ func Parse(data []byte) (*Doc, error) {
 }
 
 // ParseBytes parses JSON bytes into a Doc from the pool. Call Release when done.
+// Uses single-pass BuildInto (faster than Index+Stage2 on current workloads).
 func ParseBytes(data []byte) (*Doc, error) {
 	return parseBytes(data, true)
+}
+
+// ParseStage2 parses via structural index + stage2 tape build.
+func ParseStage2(data []byte) (*Doc, error) {
+	if len(data) == 0 {
+		return nil, &Error{Offset: 0, Kind: KindEOF, Msg: "empty input"}
+	}
+	d := acquireDoc()
+	d.input = data
+	d.idxBuf = d.idxBuf[:0]
+	var err error
+	d.idxBuf, err = index.Default().Index(data, d.idxBuf)
+	if err != nil {
+		off := 0
+		if ie, ok := err.(interface{ Offset() int }); ok {
+			off = ie.Offset()
+		}
+		d.Release()
+		return nil, &Error{Offset: off, Kind: KindSyntax, Msg: err.Error()}
+	}
+	nodes, err := tape.Stage2Build(data, d.idxBuf, d.nodes, tape.Options{})
+	if err != nil {
+		d.Release()
+		return nil, mapTapeErr(err)
+	}
+	d.nodes = nodes
+	return d, nil
 }
 
 func parseBytes(data []byte, pooled bool) (*Doc, error) {
@@ -92,8 +122,6 @@ func parseBytes(data []byte, pooled bool) (*Doc, error) {
 		d = &Doc{}
 	}
 	d.input = data
-	// Single-pass tape build. Index-assisted BuildIndexed is available and tested;
-	// a full stage1+stage2 double scan is slower than one pass on current workloads.
 	nodes, err := tape.BuildInto(data, d.nodes, tape.Options{})
 	if err != nil {
 		if pooled {
