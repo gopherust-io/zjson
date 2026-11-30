@@ -1,7 +1,6 @@
 package zjson
 
 import (
-	"github.com/gopherust-io/zjson/internal/index"
 	"github.com/gopherust-io/zjson/internal/tape"
 	"github.com/gopherust-io/zjson/internal/unescape"
 )
@@ -96,19 +95,8 @@ func parseBytes(data []byte, pooled bool) (*Doc, error) {
 		d = &Doc{}
 	}
 	d.input = data
-	d.idxBuf = d.idxBuf[:0]
-	var err error
-	d.idxBuf, err = index.Default().Index(data, d.idxBuf)
-	if err != nil {
-		off := 0
-		if ie, ok := err.(interface{ Offset() int }); ok {
-			off = ie.Offset()
-		}
-		if pooled {
-			d.Release()
-		}
-		return nil, &Error{Offset: off, Kind: KindSyntax, Msg: err.Error()}
-	}
+	// Stage1 structural index (internal/index) is ready for SIMD acceleration
+	// but not yet consumed by the tape builder; skipping avoids a double scan.
 	nodes, err := tape.BuildInto(data, d.nodes, tape.Options{})
 	if err != nil {
 		if pooled {
