@@ -36,8 +36,6 @@ func (d *Doc) rawAt(index int) []byte {
 			return nil
 		}
 		d.escBuf = newBuf
-		// If out aliases input, return it directly (zero-copy).
-		// If out aliases escBuf, copy into cache so later unescapes don't clobber.
 		if len(out) > 0 && len(d.escBuf) > 0 && &out[0] == &d.escBuf[0] {
 			cp := append([]byte(nil), out...)
 			if d.strCache == nil {
@@ -94,6 +92,8 @@ func parseBytes(data []byte, pooled bool) (*Doc, error) {
 		d = &Doc{}
 	}
 	d.input = data
+	// Single-pass tape build. Index-assisted BuildIndexed is available and tested;
+	// a full stage1+stage2 double scan is slower than one pass on current workloads.
 	nodes, err := tape.BuildInto(data, d.nodes, tape.Options{})
 	if err != nil {
 		if pooled {

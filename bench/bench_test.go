@@ -128,7 +128,16 @@ func BenchmarkParseGet_Medium(b *testing.B) {
 
 func BenchmarkValidate_Large(b *testing.B) {
 	data := bench.Large
-	b.Run("zjson", func(b *testing.B) {
+	b.Run("zjson_valid", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(data)))
+		for i := 0; i < b.N; i++ {
+			if !zjson.Valid(data) {
+				b.Fatal("invalid")
+			}
+		}
+	})
+	b.Run("zjson_parse", func(b *testing.B) {
 		b.ReportAllocs()
 		b.SetBytes(int64(len(data)))
 		for i := 0; i < b.N; i++ {

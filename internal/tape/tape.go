@@ -64,16 +64,31 @@ func Build(data []byte, opts Options) ([]Node, error) {
 
 // BuildInto is like Build but reuses dst capacity when non-nil.
 func BuildInto(data []byte, dst []Node, opts Options) ([]Node, error) {
+	return BuildIndexed(data, nil, dst, opts)
+}
+
+// BuildIndexed builds a tape, using structural offsets to jump string ends when
+// structural is non-nil (from internal/index).
+func BuildIndexed(data []byte, structural []uint32, dst []Node, opts Options) ([]Node, error) {
 	opts = opts.withDefaults()
+	need := 64
+	if n := len(structural)/2 + 8; n > need {
+		need = n
+	}
 	if dst == nil {
-		dst = make([]Node, 0, 64)
+		dst = make([]Node, 0, need)
 	} else {
 		dst = dst[:0]
+		if cap(dst) < need {
+			dst = make([]Node, 0, need)
+		}
 	}
 	p := &parser{
-		data:  data,
-		opts:  opts,
-		nodes: dst,
+		data:   data,
+		opts:   opts,
+		nodes:  dst,
+		st:     structural,
+		record: true,
 	}
 	p.skipWS()
 	if p.i >= len(data) {
@@ -90,10 +105,13 @@ func BuildInto(data []byte, dst []Node, opts Options) ([]Node, error) {
 }
 
 type parser struct {
-	data  []byte
-	i     int
-	nodes []Node
-	opts  Options
+	data   []byte
+	i      int
+	nodes  []Node
+	opts   Options
+	st     []uint32
+	si     int
+	record bool // false = validate only (no tape nodes)
 }
 
 func (p *parser) err(msg string) error {
@@ -115,7 +133,7 @@ func (p *parser) parseValue(depth int) error {
 	if depth > p.opts.MaxDepth {
 		return &Error{Offset: p.i, Msg: "max depth exceeded"}
 	}
-	if len(p.nodes) >= p.opts.MaxNodes {
+	if p.record && len(p.nodes) >= p.opts.MaxNodes {
 		return &Error{Offset: p.i, Msg: "max nodes exceeded"}
 	}
 	p.skipWS()
@@ -143,9 +161,21 @@ func (p *parser) parseValue(depth int) error {
 }
 
 func (p *parser) push(n Node) int {
+	if !p.record {
+		return -1
+	}
 	idx := len(p.nodes)
 	p.nodes = append(p.nodes, n)
 	return idx
+}
+
+func (p *parser) finishContainer(idx int, end int, size uint32) {
+	if !p.record || idx < 0 {
+		return
+	}
+	p.nodes[idx].End = uint32(end)
+	p.nodes[idx].Size = size
+	p.nodes[idx].Jump = uint32(len(p.nodes))
 }
 
 func (p *parser) parseObject(depth int) error {
@@ -155,8 +185,7 @@ func (p *parser) parseObject(depth int) error {
 	p.skipWS()
 	if p.i < len(p.data) && p.data[p.i] == '}' {
 		p.i++
-		p.nodes[idx].End = uint32(p.i)
-		p.nodes[idx].Jump = uint32(len(p.nodes))
+		p.finishContainer(idx, p.i, 0)
 		return nil
 	}
 	var pairs uint32
@@ -190,9 +219,7 @@ func (p *parser) parseObject(depth int) error {
 			}
 		case '}':
 			p.i++
-			p.nodes[idx].End = uint32(p.i)
-			p.nodes[idx].Size = pairs
-			p.nodes[idx].Jump = uint32(len(p.nodes))
+			p.finishContainer(idx, p.i, pairs)
 			return nil
 		default:
 			return p.err("expected ',' or '}'")
@@ -207,8 +234,7 @@ func (p *parser) parseArray(depth int) error {
 	p.skipWS()
 	if p.i < len(p.data) && p.data[p.i] == ']' {
 		p.i++
-		p.nodes[idx].End = uint32(p.i)
-		p.nodes[idx].Jump = uint32(len(p.nodes))
+		p.finishContainer(idx, p.i, 0)
 		return nil
 	}
 	var n uint32
@@ -230,9 +256,7 @@ func (p *parser) parseArray(depth int) error {
 			}
 		case ']':
 			p.i++
-			p.nodes[idx].End = uint32(p.i)
-			p.nodes[idx].Size = n
-			p.nodes[idx].Jump = uint32(len(p.nodes))
+			p.finishContainer(idx, p.i, n)
 			return nil
 		default:
 			return p.err("expected ',' or ']'")
@@ -244,6 +268,12 @@ func (p *parser) parseString() error {
 	start := p.i
 	if p.data[p.i] != '"' {
 		return p.err("expected string")
+	}
+	if len(p.st) > 0 {
+		if err := p.parseStringIndexed(start); err != nil {
+			return err
+		}
+		return nil
 	}
 	p.i++
 	// Fast path: no backslashes before the next quote.
@@ -264,16 +294,106 @@ func (p *parser) parseString() error {
 			}
 			end := p.i + rel + 1
 			p.i = end
-			p.push(Node{
-				Type:  String,
-				Start: uint32(start),
-				End:   uint32(end),
-				Jump:  uint32(len(p.nodes) + 1),
-			})
+			p.emitString(start, end)
 			return nil
 		}
 	}
 	return p.parseStringSlow(start)
+}
+
+func (p *parser) emitString(start, end int) {
+	p.push(Node{
+		Type:  String,
+		Start: uint32(start),
+		End:   uint32(end),
+		Jump:  uint32(len(p.nodes) + 1),
+	})
+}
+
+// parseStringIndexed uses the structural index: after an opening quote the next
+// indexed quote is the closing quote (escapes already handled by the indexer).
+func (p *parser) parseStringIndexed(start int) error {
+	for p.si < len(p.st) && int(p.st[p.si]) < start {
+		p.si++
+	}
+	if p.si >= len(p.st) || int(p.st[p.si]) != start {
+		// Index out of sync — fall back.
+		p.i = start
+		p.i++
+		return p.parseStringSlow(start)
+	}
+	if p.si+1 >= len(p.st) {
+		return p.err("unclosed string")
+	}
+	closeOff := int(p.st[p.si+1])
+	if closeOff <= start || closeOff >= len(p.data) || p.data[closeOff] != '"' {
+		p.i = start + 1
+		return p.parseStringSlow(start)
+	}
+	inner := p.data[start+1 : closeOff]
+	if bytes.IndexByte(inner, '\\') < 0 {
+		nonASCII := false
+		for _, c := range inner {
+			if c < 0x20 {
+				return &Error{Offset: start, Msg: "unescaped control character"}
+			}
+			if c >= 0x80 {
+				nonASCII = true
+			}
+		}
+		if err := validateStringContent(inner, false, nonASCII); err != nil {
+			return &Error{Offset: start, Msg: err.Error()}
+		}
+	} else {
+		hasU, nonASCII, err := inspectStringInner(inner)
+		if err != nil {
+			return &Error{Offset: start, Msg: err.Error()}
+		}
+		if err := validateStringContent(inner, hasU, nonASCII); err != nil {
+			return &Error{Offset: start, Msg: err.Error()}
+		}
+	}
+	end := closeOff + 1
+	p.i = end
+	p.si += 2
+	p.emitString(start, end)
+	return nil
+}
+
+func inspectStringInner(inner []byte) (hasU, nonASCII bool, err error) {
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if c < 0x20 {
+			return false, false, fmt.Errorf("unescaped control character")
+		}
+		if c >= 0x80 {
+			nonASCII = true
+		}
+		if c != '\\' {
+			continue
+		}
+		if i+1 >= len(inner) {
+			return false, false, fmt.Errorf("truncated escape")
+		}
+		i++
+		switch inner[i] {
+		case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+		case 'u':
+			hasU = true
+			if i+4 >= len(inner) {
+				return false, false, fmt.Errorf("truncated unicode escape")
+			}
+			for k := 0; k < 4; k++ {
+				i++
+				if !isHex(inner[i]) {
+					return false, false, fmt.Errorf("invalid unicode escape")
+				}
+			}
+		default:
+			return false, false, fmt.Errorf("invalid escape")
+		}
+	}
+	return hasU, nonASCII, nil
 }
 
 func (p *parser) parseStringSlow(start int) error {
@@ -288,12 +408,7 @@ func (p *parser) parseStringSlow(start int) error {
 				return &Error{Offset: start, Msg: err.Error()}
 			}
 			p.i = end
-			p.push(Node{
-				Type:  String,
-				Start: uint32(start),
-				End:   uint32(end),
-				Jump:  uint32(len(p.nodes) + 1),
-			})
+			p.emitString(start, end)
 			return nil
 		}
 		if c == '\\' {

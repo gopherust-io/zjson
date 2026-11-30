@@ -1,6 +1,6 @@
 # zjson Benchmark Report
 
-**Date:** 2026-11-30  
+**Date:** 2026-11-30 (post Valid + BuildIndexed)  
 **Machine:** Apple M4 Pro, `darwin/arm64`  
 **Go:** 1.27.0 (`GOTOOLCHAIN=go1.27.0`)  
 **Method:** `go test -bench=. -benchmem -count=5`, medians below  
@@ -10,55 +10,62 @@
 
 | Scenario | Leader | zjson | Notes |
 |---|---|---|---|
-| Path get (tiny) | **gjson** 31 ns | **47.5 ns, 0 alloc** | zjson beats sonic/jsoniter; ~1.5× behind gjson |
-| Path get (medium) | **gjson** 122 ns | stream **394 ns** / DOM **585 ns** | sonic 138 ns; zjson stream 0 alloc |
-| Validate (large ~2.3MB) | **json.Valid** ~1286 MB/s | **~601 MB/s, 0 alloc** | sonic/fastjson ~1100 MB/s |
-| Unmarshal `map` (medium) | **sonic** 952 ns | n/a (MVP decode Path/DOM only) | json/v2 1.7 µs; stdlib 3.5 µs |
+| Path get (tiny) | **gjson** 32.5 ns | **49.2 ns, 0 alloc** | beats sonic/jsoniter |
+| Path get (medium) | **gjson** 126 ns | stream **377 ns** / DOM **605 ns** | sonic 148 ns |
+| Validate (large) | **json.Valid** ~1243 MB/s | **Valid ~636 MB/s** / Parse ~587 MB/s | Valid is new zero-DOM API |
+| Unmarshal `map` | **sonic** 997 ns | n/a (MVP) | — |
 
-zjson MVP strength today: **zero-alloc path get** and pooled DOM. Gaps: full-parse throughput vs sonic/fastjson/`json.Valid`, and no typed/map unmarshal yet.
+### What shipped in this iteration
+
+- `zjson.Valid` — single-pass, no tape allocation
+- `tape.Validate` / `ValidateIndexed` + `tape.BuildIndexed` (index-assisted string ends)
+- Public `Parse` stays **single-pass `BuildInto`**: stage1+stage2 double-scan was ~40% slower on this corpus; indexed APIs remain tested for the next SIMD-heavy pass
+
+### Targets vs result
+
+| Target | Result |
+|---|---|
+| Valid within 1.3× sonic (~850 MB/s) | **Miss** — ~636 MB/s (~1.96× sonic) |
+| Parse ≥20% faster than ~107 µs | **Miss** — ~109 µs (parity; indexed path regressed) |
+| Suite + 0-alloc pooled Parse | **Hit** |
 
 ---
 
-## 1. PathGet — Tiny (`{"id":1,"name":"ann",...}`, path `name`)
+## 1. PathGet — Tiny
 
 | Library | ns/op | B/op | allocs/op | vs gjson |
 |---|---:|---:|---:|---:|
-| gjson | 31.1 | 5 | 1 | 1.00× |
-| **zjson** | **47.5** | **0** | **0** | **1.53×** |
-| sonic | 60.0 | 8 | 1 | 1.93× |
-| jsoniter | 88.0 | 76 | 6 | 2.83× |
-
-**Takeaway:** Among path APIs, zjson is #2 on latency and #1 on allocations.
+| gjson | 32.5 | 5 | 1 | 1.00× |
+| **zjson** | **49.2** | **0** | **0** | **1.51×** |
+| sonic | 62.0 | 8 | 1 | 1.91× |
+| jsoniter | 88.9 | 76 | 6 | 2.73× |
 
 ---
 
-## 2. Parse/Get — Medium (~nested user/items, path `user.meta.score`)
+## 2. Parse/Get — Medium
 
 | Library | ns/op | B/op | allocs/op | vs gjson |
 |---|---:|---:|---:|---:|
-| gjson | 121.5 | 3 | 1 | 1.00× |
-| sonic | 137.5 | 8 | 1 | 1.13× |
-| fastjson (DOM+get) | 298.5 | 0 | 0 | 2.46× |
-| **zjson_stream** | **393.9** | **0** | **0** | **3.24×** |
-| jsoniter | 558.5 | 496 | 25 | 4.60× |
-| **zjson_dom** | **584.8** | **0** | **0** | **4.81×** |
-
-**Takeaway:** Streaming `zjson.Get` is competitive with jsoniter and beats it on allocs; still ~3× behind gjson/sonic on this nested path. DOM parse+get pays for a full tape (expected).
+| gjson | 125.6 | 3 | 1 | 1.00× |
+| sonic | 147.5 | 8 | 1 | 1.17× |
+| fastjson | 310.2 | 0 | 0 | 2.47× |
+| **zjson_stream** | **376.7** | **0** | **0** | **3.00×** |
+| jsoniter | 598.4 | 496 | 25 | 4.76× |
+| **zjson_dom** | **605.2** | **0** | **0** | **4.82×** |
 
 ---
 
-## 3. Validate — Large (~array of 200 medium docs)
+## 3. Validate — Large
 
 | Library | ns/op | MB/s | B/op | allocs/op | vs json.Valid |
 |---|---:|---:|---:|---:|---:|
-| encoding/json Valid | 49933 | 1286 | 0 | 0 | 1.00× |
-| fastjson Parse | 58056 | 1106 | 85 | 0 | 1.16× |
-| sonic Valid | 58294 | 1101 | 2 | 0 | 1.17× |
-| jsoniter Valid | 100378 | 640 | 17604 | 3800 | 2.01× |
-| **zjson Parse** | **106877** | **601** | **0** | **0** | **2.14×** |
-| goccy Valid | 341942 | 188 | 694642 | 16814 | 6.85× |
-
-**Takeaway:** zjson full parse is ~2× slower than `json.Valid` / sonic Valid. Fair note: zjson builds a reusable tape (heavier than validate-only). Next win: index-driven builder / validate-only mode.
+| encoding/json Valid | 51638 | 1243 | 0 | 0 | 1.00× |
+| fastjson Parse | 60608 | 1059 | 88 | 0 | 1.17× |
+| sonic Valid | 60787 | 1056 | 2 | 0 | 1.18× |
+| **zjson Valid** | **101000** | **636** | **0** | **0** | **1.96×** |
+| jsoniter Valid | 103371 | 621 | 17604 | 3800 | 2.00× |
+| **zjson Parse** | **109280** | **587** | **67** | **0** | **2.12×** |
+| goccy Valid | 358828 | 179 | 694645 | 16814 | 6.95× |
 
 ---
 
@@ -66,32 +73,23 @@ zjson MVP strength today: **zero-alloc path get** and pooled DOM. Gaps: full-par
 
 | Library | ns/op | B/op | allocs/op | vs sonic |
 |---|---:|---:|---:|---:|
-| sonic | 952 | 3078 | 22 | 1.00× |
-| goccy | 1452 | 3418 | 78 | 1.53× |
-| jsoniter | 1606 | 3000 | 89 | 1.69× |
-| encoding/json/v2 | 1704 | 2536 | 53 | 1.79× |
-| encoding/json | 3531 | 2936 | 81 | 3.71× |
-
-**Takeaway:** Not applicable to zjson MVP (no unmarshal API yet). Baseline for codegen/unmarshal phase.
+| sonic | 997 | 3074 | 22 | 1.00× |
+| goccy | 1473 | 3418 | 78 | 1.48× |
+| jsoniter | 1607 | 3000 | 89 | 1.61× |
+| encoding/json/v2 | 1742 | 2536 | 53 | 1.75× |
+| encoding/json | 3587 | 2936 | 81 | 3.60× |
 
 ---
 
-## How to reproduce
+## Reproduce
 
 ```bash
 cd bench
 GOTOOLCHAIN=go1.27.0 go test -bench=. -benchmem -count=5
 ```
 
-Optional SIMD experiment (index package; Parse path not index-driven yet):
+## Next performance levers
 
-```bash
-GOTOOLCHAIN=go1.27.0 GOEXPERIMENT=simd go test -bench=. -benchmem -count=5
-```
-
-## Fairness notes
-
-- Path get ≠ full unmarshal.
-- `zjson_dom` builds a complete tape; `zjson_stream` skips unused branches.
-- `json.Valid` / `sonic.Valid` do not build a DOM; zjson `Parse` does.
-- Competitors: gjson, fastjson, sonic, json-iterator, goccy/go-json, encoding/json, encoding/json/v2.
+1. SIMD stage1 that feeds a **lighter** stage2 (no full content rescan)
+2. Tighter Valid hot loop (word-wise structural / UTF-8)
+3. Stream Get medium path (still ~3× gjson)
