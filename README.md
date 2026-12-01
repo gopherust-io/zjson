@@ -11,74 +11,60 @@ go get github.com/gopherust-io/zjson@v0.1.0
 
 Requires Go 1.27 (`GOTOOLCHAIN=go1.27.0`).
 
-## Why zjson
-
-| | |
-|---|---|
-| **Trusted lane decode** | ~**135 ns**/op, **0 B**, **0 allocs** on Medium compact JSON |
-| **Strict reuse / pool** | ~**195–205 ns**, still **0 alloc** |
-| **Encode reuse** | `AppendMarshalZJSON` ~**143 ns**, **0 alloc** |
-| **Valid (Large)** | ~**0.78×** sonic wall time, **0 alloc** |
-| **Path Get** | Competitive with gjson, **0 alloc** |
-| **Object DOM** | Medium-shaped docs → **0 heap alloc** (offset arena) |
-
-Numbers: Apple M4 Pro, `darwin/arm64`, Go 1.27, medians — full tables in [`bench/REPORT.md`](bench/REPORT.md).
-
 ## Features
 
 - **Codegen codecs** (`zjson-gen`) — `UnmarshalZJSON` / `AppendMarshalZJSON` / `SizeZJSON` / `ResetZJSON` / optional `sync.Pool`
 - **Trusted lane** — `-trusted -rejectunknown -ordered -nows -pool` for internal compact JSON (fastest path)
 - **Strict by default** — UTF-8 / controls / unescape; RFC 8259; JSONTestSuite + fuzz
 - **Zero-copy strings** — `AliasString` / tape `Value.Raw` (lifetime = input / `Doc`)
-- **Path API** — gjson-like `doc.Get("user.name")` without building unused subtrees
-- **`Object` / `Array` / `Node`** — typed DOM, no `interface{}` boxing; prefer over `map[string]any`
+- **Path API** — gjson-like `doc.Get("user.name")`
+- **`Object` / `Array` / `Node`** — typed DOM, no `interface{}` boxing
 - **Streaming** — `NewDecoder` / `NewEncoder` (NDJSON, `Token` / `More`)
 - **Valid** — fast structural validate; optional SIMD via `GOEXPERIMENT=simd` (stage2 paths)
 - **Reflect fallback** — or `-strict` / `-tags zjson_noreflect` to ban it
 
-## Performance (Medium document)
+## Benchmarks
 
-Compact Medium (~237 B JSON). Lower is better.
+Same **compact Medium** JSON (~237 B), struct decode/encode.  
+Apple M4 Pro, `darwin/arm64`, Go 1.27.0, `benchtime=400ms`, **medians of 5**.  
+Source: `go test ./bench -bench=BenchmarkMedium_JSON_libs|BenchmarkMarshalStruct_Medium -benchmem -count=5`.
 
-### Decode
+### Unmarshal (struct)
 
-| Lane | ns/op | B/op | allocs |
-|---:|---:|---:|---:|
-| **zjson trusted lane** | **135** | **0** | **0** |
+| Library / lane | ns/op | B/op | allocs |
+|---|---:|---:|---:|
+| **zjson trusted lane** (pool) | **138** | **0** | **0** |
+| zjson strict reuse | 202 | 0 | 0 |
 | zjson strict pool | 205 | 0 | 0 |
-| zjson strict reuse | 195 | 0 | 0 |
-| zjson cold (append growth) | 262 | 272 | 5 |
-| zjson `Object` (pretty) | 370 | 0 | 0 |
-| encoding/json (struct, prior) | ~1400 | — | — |
-| sonic struct (cold, prior) | ~687 | — | — |
+| zjson strict cold | 263 | 272 | 5 |
+| goccy/go-json cold | 377 | 608 | 9 |
+| json-iterator cold | 503 | 421 | 13 |
+| sonic reuse | 528 | ~410 | 3 |
+| sonic cold | 589 | ~750 | 8 |
+| encoding/json reuse | 1119 | 0 | 0 |
+| encoding/json cold | 1232 | 384 | 6 |
 
-Trusted lane ≈ **~1.75 GB/s** on this corpus (`SetBytes`).
+Trusted lane is ~**4.3×** sonic cold and ~**8.9×** `encoding/json` cold on this corpus (ns ratio).
 
-### Encode
+### Marshal (struct)
 
-| Lane | ns/op | B/op | allocs |
-|---:|---:|---:|---:|
-| **zjson Append reuse** | **143** | **0** | **0** |
-| zjson `MarshalZJSON` | 284 | 240 | 1 |
-| zjson `Marshal(any)` | ~210 | 624 | 2 |
+| Library / lane | ns/op | B/op | allocs |
+|---|---:|---:|---:|
+| **zjson Append reuse** | **131** | **0** | **0** |
+| zjson `Marshal(any)` | 208 | 624 | 2 |
+| zjson `MarshalZJSON` | 286 | 240 | 1 |
+| sonic | 624 | ~374 | 3 |
+| encoding/json | 681 | 464 | 3 |
 
-### vs protobuf (different wire)
+### Valid (Large document)
 
-Same Medium *shape*; protobuf ~105 B binary vs JSON text. **Not a fair ns race** — shown for context only.
+| Library | ns/op | MB/s | allocs |
+|---|---:|---:|---:|
+| encoding/json | 46382 | ~1384 | 0 |
+| **zjson** | **52539** | **~1222** | **0** |
+| sonic | 55871 | ~1149 | 0 |
 
-| Lane | ns/op | allocs | wire |
-|---:|---:|---:|---|
-| zjson trusted lane | 135 | 0 | JSON |
-| vtprotobuf unsafe+reuse | 73 | 0 | protobuf |
-
-Use **JSON + zjson** on the edge; **protobuf** for internal RPC if you need that ceiling.
-
-Reproduce:
-
-```bash
-cd bench
-go test -bench='BenchmarkMedium_JSON_vs_Protobuf|BenchmarkMarshalStruct_Medium' -benchmem -count=5
-```
+On this machine `encoding/json.Valid` wins throughput; zjson still beats sonic Valid. Full notes: [`bench/REPORT.md`](bench/REPORT.md).
 
 ## Quick start
 
@@ -140,9 +126,8 @@ Use `-trusted` / `-nows` only for trusted compact inputs (e.g. internal services
 
 ```bash
 GOTOOLCHAIN=go1.27.0 go test ./...
-# GOEXPERIMENT=simd only affects ValidStage2 / ParseStage2 (not Valid, Parse, or codegen).
 GOTOOLCHAIN=go1.27.0 GOEXPERIMENT=simd go test ./...
-GOTOOLCHAIN=go1.27.0 go test ./bench -bench=. -benchmem
+cd bench && go test -bench=BenchmarkMedium_JSON_libs -benchmem -count=5
 ```
 
 ## License

@@ -20,13 +20,13 @@ cd bench
 GOTOOLCHAIN=go1.27.0 go test -bench=. -benchmem -count=1
 ```
 
-Crown Medium JSON vs protobuf / marshal reuse:
+JSON libraries on compact Medium (primary scoreboard):
 
 ```bash
-go test -bench='BenchmarkMedium_JSON_vs_Protobuf|BenchmarkMarshalStruct_Medium' -benchmem -count=5
+go test -bench='BenchmarkMedium_JSON_libs|BenchmarkMarshalStruct_Medium|BenchmarkValidate_Large' -benchmem -count=5
 ```
 
-See [REPORT.md](REPORT.md) for medians (trusted+pool decode, Append marshal reuse, vtproto).
+See [REPORT.md](REPORT.md) for medians. Protobuf comparison is optional (`BenchmarkMedium_JSON_vs_Protobuf`) — different wire.
 
 With portable SIMD (affects zjson index package / future parse path):
 
