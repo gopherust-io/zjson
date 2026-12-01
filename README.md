@@ -1,5 +1,8 @@
 # zjson
 
+[![ci](https://github.com/gopherust-io/zjson/actions/workflows/ci.yml/badge.svg)](https://github.com/gopherust-io/zjson/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/gopherust-io/zjson.svg)](https://pkg.go.dev/github.com/gopherust-io/zjson)
+
 High-performance JSON for Go: Path/DOM, `Object` DOM, and codegen struct codecs.
 
 - Codegen: `UnmarshalZJSON` / `AppendMarshalZJSON` / `SizeZJSON` / optional pool (0 alloc warm paths)
@@ -10,6 +13,8 @@ High-performance JSON for Go: Path/DOM, `Object` DOM, and codegen struct codecs.
 Requires Go 1.27 (`GOTOOLCHAIN=go1.27.0`).
 
 ```bash
+go get github.com/gopherust-io/zjson@v0.1.0
+
 GOTOOLCHAIN=go1.27.0 go test ./...
 # GOEXPERIMENT=simd only affects ValidStage2 / ParseStage2 (not Valid, Parse, or codegen).
 GOTOOLCHAIN=go1.27.0 GOEXPERIMENT=simd go test ./...
