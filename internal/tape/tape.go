@@ -2,11 +2,9 @@
 package tape
 
 import (
-	"bytes"
 	"fmt"
-	"unicode/utf8"
 
-	"github.com/gopherust-io/zjson/internal/unescape"
+	"github.com/gopherust-io/zjson/internal/scan"
 )
 
 // Type of a tape node.
@@ -49,8 +47,8 @@ func (o Options) withDefaults() Options {
 
 // Error is a tape build failure.
 type Error struct {
-	Offset int
 	Msg    string
+	Offset int
 }
 
 func (e *Error) Error() string {
@@ -102,10 +100,10 @@ func BuildIndexed(data []byte, structural []uint32, dst []Node, opts Options) ([
 
 type parser struct {
 	data   []byte
-	i      int
 	nodes  []Node
-	opts   Options
 	st     []uint32
+	opts   Options
+	i      int
 	si     int
 	record bool // false = validate only (no tape nodes)
 }
@@ -115,14 +113,7 @@ func (p *parser) err(msg string) error {
 }
 
 func (p *parser) skipWS() {
-	for p.i < len(p.data) {
-		switch p.data[p.i] {
-		case ' ', '\t', '\n', '\r':
-			p.i++
-		default:
-			return
-		}
-	}
+	p.i = scan.SkipWS(p.data, p.i)
 }
 
 func (p *parser) parseValue(depth int) error {
@@ -177,7 +168,10 @@ func (p *parser) finishContainer(idx int, end int, size uint32) {
 func (p *parser) parseObject(depth int) error {
 	start := p.i
 	p.i++ // '{'
-	idx := p.push(Node{Type: Object, Start: uint32(start)})
+	idx := -1
+	if p.record {
+		idx = p.push(Node{Type: Object, Start: uint32(start)})
+	}
 	p.skipWS()
 	if p.i < len(p.data) && p.data[p.i] == '}' {
 		p.i++
@@ -226,7 +220,10 @@ func (p *parser) parseObject(depth int) error {
 func (p *parser) parseArray(depth int) error {
 	start := p.i
 	p.i++ // '['
-	idx := p.push(Node{Type: Array, Start: uint32(start)})
+	idx := -1
+	if p.record {
+		idx = p.push(Node{Type: Array, Start: uint32(start)})
+	}
 	p.skipWS()
 	if p.i < len(p.data) && p.data[p.i] == ']' {
 		p.i++
@@ -266,38 +263,23 @@ func (p *parser) parseString() error {
 		return p.err("expected string")
 	}
 	if len(p.st) > 0 {
-		if err := p.parseStringIndexed(start); err != nil {
-			return err
-		}
-		return nil
+		return p.parseStringIndexed(start)
 	}
-	p.i++
-	// Fast path: no backslashes before the next quote.
-	if rel := bytes.IndexByte(p.data[p.i:], '"'); rel >= 0 {
-		seg := p.data[p.i : p.i+rel]
-		if bytes.IndexByte(seg, '\\') < 0 {
-			nonASCII := false
-			for _, c := range seg {
-				if c < 0x20 {
-					return p.err("unescaped control character")
-				}
-				if c >= 0x80 {
-					nonASCII = true
-				}
-			}
-			if err := validateStringContent(seg, false, nonASCII); err != nil {
-				return &Error{Offset: start, Msg: err.Error()}
-			}
-			end := p.i + rel + 1
-			p.i = end
-			p.emitString(start, end)
-			return nil
-		}
+	end, _, err := scan.ScanString(p.data, start)
+	if err != nil {
+		return &Error{Offset: start, Msg: err.Error()}
 	}
-	return p.parseStringSlow(start)
+	p.i = end
+	if p.record {
+		p.emitString(start, end)
+	}
+	return nil
 }
 
 func (p *parser) emitString(start, end int) {
+	if !p.record {
+		return
+	}
 	p.push(Node{
 		Type:  String,
 		Start: uint32(start),
@@ -307,140 +289,44 @@ func (p *parser) emitString(start, end int) {
 }
 
 // parseStringIndexed uses the structural index: after an opening quote the next
-// indexed quote is the closing quote (escapes already handled by the indexer).
+// indexed quote is the closing quote. Interiors were validated by stage1.
 func (p *parser) parseStringIndexed(start int) error {
 	for p.si < len(p.st) && int(p.st[p.si]) < start {
 		p.si++
 	}
 	if p.si >= len(p.st) || int(p.st[p.si]) != start {
-		// Index out of sync — fall back.
-		p.i = start
-		p.i++
-		return p.parseStringSlow(start)
+		// Index out of sync — fall back to full scan (bypass indexed path).
+		end, _, err := scan.ScanString(p.data, start)
+		if err != nil {
+			return &Error{Offset: start, Msg: err.Error()}
+		}
+		p.i = end
+		if p.record {
+			p.emitString(start, end)
+		}
+		return nil
 	}
 	if p.si+1 >= len(p.st) {
 		return p.err("unclosed string")
 	}
 	closeOff := int(p.st[p.si+1])
 	if closeOff <= start || closeOff >= len(p.data) || p.data[closeOff] != '"' {
-		p.i = start + 1
-		return p.parseStringSlow(start)
-	}
-	inner := p.data[start+1 : closeOff]
-	if bytes.IndexByte(inner, '\\') < 0 {
-		nonASCII := false
-		for _, c := range inner {
-			if c < 0x20 {
-				return &Error{Offset: start, Msg: "unescaped control character"}
-			}
-			if c >= 0x80 {
-				nonASCII = true
-			}
-		}
-		if err := validateStringContent(inner, false, nonASCII); err != nil {
-			return &Error{Offset: start, Msg: err.Error()}
-		}
-	} else {
-		hasU, nonASCII, err := inspectStringInner(inner)
+		p.i = start
+		end, _, err := scan.ScanString(p.data, start)
 		if err != nil {
 			return &Error{Offset: start, Msg: err.Error()}
 		}
-		if err := validateStringContent(inner, hasU, nonASCII); err != nil {
-			return &Error{Offset: start, Msg: err.Error()}
+		p.i = end
+		if p.record {
+			p.emitString(start, end)
 		}
+		return nil
 	}
 	end := closeOff + 1
 	p.i = end
 	p.si += 2
 	p.emitString(start, end)
 	return nil
-}
-
-func inspectStringInner(inner []byte) (hasU, nonASCII bool, err error) {
-	for i := 0; i < len(inner); i++ {
-		c := inner[i]
-		if c < 0x20 {
-			return false, false, fmt.Errorf("unescaped control character")
-		}
-		if c >= 0x80 {
-			nonASCII = true
-		}
-		if c != '\\' {
-			continue
-		}
-		if i+1 >= len(inner) {
-			return false, false, fmt.Errorf("truncated escape")
-		}
-		i++
-		switch inner[i] {
-		case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
-		case 'u':
-			hasU = true
-			if i+4 >= len(inner) {
-				return false, false, fmt.Errorf("truncated unicode escape")
-			}
-			for k := 0; k < 4; k++ {
-				i++
-				if !isHex(inner[i]) {
-					return false, false, fmt.Errorf("invalid unicode escape")
-				}
-			}
-		default:
-			return false, false, fmt.Errorf("invalid escape")
-		}
-	}
-	return hasU, nonASCII, nil
-}
-
-func (p *parser) parseStringSlow(start int) error {
-	hasU := false
-	nonASCII := false
-	for p.i < len(p.data) {
-		c := p.data[p.i]
-		if c == '"' {
-			end := p.i + 1
-			inner := p.data[start+1 : p.i]
-			if err := validateStringContent(inner, hasU, nonASCII); err != nil {
-				return &Error{Offset: start, Msg: err.Error()}
-			}
-			p.i = end
-			p.emitString(start, end)
-			return nil
-		}
-		if c == '\\' {
-			p.i++
-			if p.i >= len(p.data) {
-				return p.err("truncated escape")
-			}
-			switch p.data[p.i] {
-			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
-				p.i++
-			case 'u':
-				hasU = true
-				if p.i+4 >= len(p.data) {
-					return p.err("truncated unicode escape")
-				}
-				for k := 0; k < 4; k++ {
-					p.i++
-					if !isHex(p.data[p.i]) {
-						return p.err("invalid unicode escape")
-					}
-				}
-				p.i++
-			default:
-				return p.err("invalid escape")
-			}
-			continue
-		}
-		if c < 0x20 {
-			return p.err("unescaped control character")
-		}
-		if c >= 0x80 {
-			nonASCII = true
-		}
-		p.i++
-	}
-	return p.err("unclosed string")
 }
 
 func (p *parser) parseLiteral(lit string, typ Type) error {
@@ -454,7 +340,9 @@ func (p *parser) parseLiteral(lit string, typ Type) error {
 		}
 	}
 	p.i += len(lit)
-	p.push(Node{Type: typ, Start: uint32(start), End: uint32(p.i), Jump: uint32(len(p.nodes) + 1)})
+	if p.record {
+		p.push(Node{Type: typ, Start: uint32(start), End: uint32(p.i), Jump: uint32(len(p.nodes) + 1)})
+	}
 	return nil
 }
 
@@ -499,29 +387,10 @@ func (p *parser) parseNumber() error {
 			p.i++
 		}
 	}
-	p.push(Node{Type: Number, Start: uint32(start), End: uint32(p.i), Jump: uint32(len(p.nodes) + 1)})
+	if p.record {
+		p.push(Node{Type: Number, Start: uint32(start), End: uint32(p.i), Jump: uint32(len(p.nodes) + 1)})
+	}
 	return nil
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
-
-func isHex(c byte) bool {
-	return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
-func validateStringContent(inner []byte, hasU, nonASCII bool) error {
-	if hasU {
-		out, _, err := unescape.Inner(inner, nil)
-		if err != nil {
-			return err
-		}
-		if !utf8.Valid(out) {
-			return fmt.Errorf("invalid utf-8")
-		}
-		return nil
-	}
-	if nonASCII && !utf8.Valid(inner) {
-		return fmt.Errorf("invalid utf-8")
-	}
-	return nil
-}

@@ -9,6 +9,7 @@ import (
 	gojson "github.com/goccy/go-json"
 	"github.com/gopherust-io/zjson"
 	"github.com/gopherust-io/zjson/bench"
+	"github.com/gopherust-io/zjson/internal/codectest"
 	jsoniter "github.com/json-iterator/go"
 	"github.com/tidwall/gjson"
 	"github.com/valyala/fastjson"
@@ -219,6 +220,34 @@ func BenchmarkValidate_Large(b *testing.B) {
 
 func BenchmarkUnmarshalMap_Medium(b *testing.B) {
 	data := bench.Medium
+	b.Run("zjson", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var m map[string]any
+			if err := zjson.Unmarshal(data, &m); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("zjson_object", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var o zjson.Object
+			// UnmarshalObject avoids any-boxing so Object stays stack-allocated.
+			if err := zjson.UnmarshalObject(data, &o); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("zjson_object_reuse", func(b *testing.B) {
+		b.ReportAllocs()
+		var o zjson.Object
+		for i := 0; i < b.N; i++ {
+			if err := zjson.UnmarshalObject(data, &o); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 	b.Run("encoding_json", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
@@ -260,6 +289,97 @@ func BenchmarkUnmarshalMap_Medium(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			var m map[string]any
 			if err := gojson.Unmarshal(data, &m); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkUnmarshalStruct_Medium(b *testing.B) {
+	data := bench.Medium
+	b.Run("zjson_codegen", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var d codectest.MediumDoc
+			// UnmarshalZJSON avoids any-boxing escape (+1 alloc via Unmarshal).
+			if err := d.UnmarshalZJSON(data); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("zjson_reflect", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var d codectest.MediumDoc
+			if err := zjson.UnmarshalReflect(data, &d); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("encoding_json", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var d codectest.MediumDoc
+			if err := json.Unmarshal(data, &d); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("sonic", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			var d codectest.MediumDoc
+			if err := sonic.Unmarshal(data, &d); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkMarshalStruct_Medium(b *testing.B) {
+	var d codectest.MediumDoc
+	if err := json.Unmarshal(bench.Medium, &d); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("zjson_codegen", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := zjson.Marshal(d); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("zjson_codegen_sized", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := d.MarshalZJSON(); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("zjson_codegen_reuse", func(b *testing.B) {
+		b.ReportAllocs()
+		buf := make([]byte, 0, d.SizeZJSON())
+		for i := 0; i < b.N; i++ {
+			var err error
+			buf, err = d.AppendMarshalZJSON(buf[:0])
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("encoding_json", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := json.Marshal(d); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("sonic", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := sonic.Marshal(d); err != nil {
 				b.Fatal(err)
 			}
 		}

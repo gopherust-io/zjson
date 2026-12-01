@@ -2,13 +2,14 @@ package zjson
 
 import (
 	"strconv"
+	"unsafe"
 
 	"github.com/gopherust-io/zjson/internal/tape"
 	"github.com/gopherust-io/zjson/internal/unescape"
 )
 
-// Type is the JSON type of a Value.
-type Type int
+// Type is the JSON type of a Value / Object node (uint8 keeps ent packed).
+type Type uint8
 
 const (
 	TypeInvalid Type = iota
@@ -41,16 +42,15 @@ func (t Type) String() string {
 
 // Value is a handle into a Doc's tape, or an inline stream result.
 type Value struct {
-	doc    *Doc
-	index  int  // tape index; -1 if missing
-	length bool // true when path ended with # (container length)
-
-	// Inline stream result (package Get). Lifetime tied to input bytes.
-	inline bool
-	inData []byte
-	inTyp  Type
-	inStart, inEnd int
-	inLen          int
+	doc     *Doc
+	inData  []byte
+	index   int
+	inTyp   Type
+	inStart int
+	inEnd   int
+	inLen   int
+	length  bool
+	inline  bool
 }
 
 // Exists reports whether the value was found.
@@ -76,6 +76,7 @@ func (v Value) Type() Type {
 }
 
 // Raw returns a zero-copy view of the value bytes.
+// For strings this is the unescaped content (no surrounding quotes).
 func (v Value) Raw() []byte {
 	if !v.Exists() || v.length {
 		return nil
@@ -84,6 +85,19 @@ func (v Value) Raw() []byte {
 		return v.inlineRaw()
 	}
 	return v.doc.rawAt(v.index)
+}
+
+// JSONRaw returns the raw JSON encoding of the value including quotes for strings.
+// Suitable for encoding/json.Unmarshaler.
+func (v Value) JSONRaw() []byte {
+	if !v.Exists() || v.length {
+		return nil
+	}
+	if v.inline {
+		return v.inData[v.inStart:v.inEnd]
+	}
+	n := v.doc.nodes[v.index]
+	return v.doc.input[n.Start:n.End]
 }
 
 func (v Value) inlineRaw() []byte {
@@ -108,6 +122,20 @@ func (v Value) String() string {
 		return ""
 	}
 	return string(b)
+}
+
+// UnsafeString returns the string value without copying when Raw aliases the
+// input (no escapes). The result is valid only while the underlying input
+// (or Doc) lives. Prefer String when retaining the value.
+func (v Value) UnsafeString() string {
+	if v.length {
+		return strconv.Itoa(v.Len())
+	}
+	b := v.Raw()
+	if len(b) == 0 {
+		return ""
+	}
+	return unsafe.String(unsafe.SliceData(b), len(b))
 }
 
 // Bytes returns an owned copy of Raw.
@@ -213,4 +241,69 @@ func (v Value) Index(i int) Value {
 		child = int(v.doc.nodes[child].Jump)
 	}
 	return Value{doc: v.doc, index: child}
+}
+
+// ForEachArray calls fn for each array element. Stop if fn returns false.
+// Tape-backed values only.
+func (v Value) ForEachArray(fn func(i int, elem Value) bool) {
+	if v.inline || v.Type() != TypeArray || fn == nil {
+		return
+	}
+	n := v.doc.nodes[v.index]
+	child := v.index + 1
+	for i := 0; i < int(n.Size); i++ {
+		if !fn(i, Value{doc: v.doc, index: child}) {
+			return
+		}
+		child = int(v.doc.nodes[child].Jump)
+	}
+}
+
+// ForEachObject calls fn for each object pair (last-wins not applied; every
+// pair is visited in order). Stop if fn returns false. Tape-backed only.
+func (v Value) ForEachObject(fn func(key string, val Value) bool) {
+	v.ForEachObjectRaw(func(key []byte, val Value) bool {
+		return fn(string(key), val)
+	})
+}
+
+// ForEachObjectRaw is like ForEachObject but passes key bytes without copying.
+// key is valid only for the duration of the callback.
+func (v Value) ForEachObjectRaw(fn func(key []byte, val Value) bool) {
+	if v.inline || v.Type() != TypeObject || fn == nil {
+		return
+	}
+	n := v.doc.nodes[v.index]
+	child := v.index + 1
+	for p := uint32(0); p < n.Size; p++ {
+		keyIdx := child
+		valIdx := int(v.doc.nodes[keyIdx].Jump)
+		key := v.doc.rawAt(keyIdx)
+		if !fn(key, Value{doc: v.doc, index: valIdx}) {
+			return
+		}
+		child = int(v.doc.nodes[valIdx].Jump)
+	}
+}
+
+// GetKey returns the object value for key (last-wins). Tape-backed only.
+func (v Value) GetKey(key string) Value {
+	if v.inline || v.Type() != TypeObject {
+		return Value{index: -1}
+	}
+	n := v.doc.nodes[v.index]
+	child := v.index + 1
+	last := -1
+	for p := uint32(0); p < n.Size; p++ {
+		keyIdx := child
+		valIdx := int(v.doc.nodes[keyIdx].Jump)
+		if string(v.doc.rawAt(keyIdx)) == key {
+			last = valIdx
+		}
+		child = int(v.doc.nodes[valIdx].Jump)
+	}
+	if last < 0 {
+		return Value{index: -1}
+	}
+	return Value{doc: v.doc, index: last}
 }

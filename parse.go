@@ -8,11 +8,11 @@ import (
 
 // Doc holds a parsed JSON document (input + tape).
 type Doc struct {
+	strCache map[int][]byte
 	input    []byte
 	nodes    []tape.Node
 	idxBuf   []uint32
 	escBuf   []byte
-	strCache map[int][]byte
 }
 
 func (d *Doc) typAt(index int) Type {

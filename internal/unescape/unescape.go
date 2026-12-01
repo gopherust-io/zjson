@@ -9,8 +9,8 @@ import (
 
 // Error is an unescape failure.
 type Error struct {
-	Offset int
 	Msg    string
+	Offset int
 }
 
 func (e *Error) Error() string {

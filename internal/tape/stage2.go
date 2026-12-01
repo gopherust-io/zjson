@@ -1,6 +1,6 @@
 package tape
 
-import "bytes"
+import "github.com/gopherust-io/zjson/internal/scan"
 
 // Stage2Validate validates JSON using a structural index without allocating nodes.
 func Stage2Validate(data []byte, st []uint32, opts Options) error {
@@ -34,12 +34,12 @@ func Stage2Build(data []byte, st []uint32, dst []Node, opts Options) ([]Node, er
 type stage2 struct {
 	data   []byte
 	st     []uint32
+	nodes  []Node
+	opts   Options
 	si     int
 	pos    int // first unconsumed byte
-	opts   Options
-	nodes  []Node
-	record bool
 	depth  int
+	record bool
 }
 
 func (s *stage2) err(off int, msg string) error {
@@ -68,14 +68,7 @@ func (s *stage2) run() error {
 }
 
 func (s *stage2) skipWS() {
-	for s.pos < len(s.data) {
-		switch s.data[s.pos] {
-		case ' ', '\t', '\n', '\r':
-			s.pos++
-		default:
-			return
-		}
-	}
+	s.pos = scan.SkipWS(s.data, s.pos)
 }
 
 func (s *stage2) syncSI() {
@@ -269,10 +262,7 @@ func (s *stage2) parseString() error {
 	if closeOff <= start || closeOff >= len(s.data) || s.data[closeOff] != '"' {
 		return s.err(start, "unclosed string")
 	}
-	inner := s.data[start+1 : closeOff]
-	if err := validateIndexedString(inner); err != nil {
-		return s.err(start, err.Error())
-	}
+	// String interiors were validated by stage1 (index); trust quote pair.
 	s.si += 2
 	s.pos = closeOff + 1
 	s.push(Node{
@@ -283,30 +273,6 @@ func (s *stage2) parseString() error {
 	})
 	return nil
 }
-
-func validateIndexedString(inner []byte) error {
-	if bytes.IndexByte(inner, '\\') < 0 {
-		nonASCII := false
-		for _, c := range inner {
-			if c < 0x20 {
-				return errMsg("unescaped control character")
-			}
-			if c >= 0x80 {
-				nonASCII = true
-			}
-		}
-		return validateStringContent(inner, false, nonASCII)
-	}
-	hasU, nonASCII, err := inspectStringInner(inner)
-	if err != nil {
-		return err
-	}
-	return validateStringContent(inner, hasU, nonASCII)
-}
-
-type errMsg string
-
-func (e errMsg) Error() string { return string(e) }
 
 func (s *stage2) parseLiteral(lit string, typ Type) error {
 	start := s.pos

@@ -15,7 +15,7 @@ func TestStreamGet(t *testing.T) {
 	}{
 		{"user.name", `"ann"`, true},
 		{"user.ids.0", `10`, true},
-		{"a", `2`, true},
+		{"a", `1`, true}, // first-wins
 		{"missing", "", false},
 		{"user.ids.#", "", true},
 	}

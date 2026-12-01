@@ -6,6 +6,7 @@ import (
 )
 
 // Get resolves path without building a full DOM (streaming).
+// Duplicate keys are first-wins (gjson-compatible). Doc.Get is last-wins.
 // Returned Raw/String views alias data for the lifetime of data.
 func Get(data []byte, pathStr string) Value {
 	r := stream.Get(data, pathStr)

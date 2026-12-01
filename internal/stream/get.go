@@ -1,16 +1,20 @@
 // Package stream resolves JSON paths without building a full tape.
+// Assumes well-formed JSON for the skip fast path (like gjson); malformed
+// input yields a miss rather than a detailed parse error.
 package stream
 
 import (
 	"strconv"
+
+	"github.com/gopherust-io/zjson/internal/scan"
 )
 
 // Result is a zero-copy span into the input.
 type Result struct {
 	Start, End int
+	Len        int
 	Typ        Type
-	Len        int  // set when Length is true
-	Length     bool // path ended with #
+	Length     bool
 	OK         bool
 }
 
@@ -38,8 +42,8 @@ func Get(data []byte, path string) Result {
 	}
 	if path == "" {
 		start := i
-		end, typ, err := boundValue(data, i)
-		if err != nil {
+		end, typ, ok := boundValue(data, i)
+		if !ok {
 			return Result{}
 		}
 		return Result{Start: start, End: end, Typ: typ, OK: true}
@@ -62,7 +66,7 @@ func walkPath(data []byte, i int, path string) Result {
 		if i >= len(data) {
 			return Result{}
 		}
-		if seg == "#" {
+		if len(seg) == 1 && seg[0] == '#' {
 			if !last {
 				return Result{}
 			}
@@ -100,241 +104,134 @@ func walkPath(data []byte, i int, path string) Result {
 	}
 	i = skipWS(data, i)
 	start := i
-	end, typ, err := boundValue(data, i)
-	if err != nil {
+	end, typ, ok := boundValue(data, i)
+	if !ok {
 		return Result{}
 	}
 	return Result{Start: start, End: end, Typ: typ, OK: true}
 }
 
 func skipWS(data []byte, i int) int {
-	for i < len(data) {
-		switch data[i] {
-		case ' ', '\t', '\n', '\r':
-			i++
-		default:
-			return i
+	return scan.SkipWS(data, i)
+}
+
+func boundValue(data []byte, i int) (int, Type, bool) {
+	if i >= len(data) {
+		return i, Invalid, false
+	}
+	switch data[i] {
+	case '{':
+		end, ok := skipContainer(data, i)
+		return end, Object, ok
+	case '[':
+		end, ok := skipContainer(data, i)
+		return end, Array, ok
+	case '"':
+		end, ok := skipString(data, i)
+		return end, String, ok
+	case 't':
+		if i+4 <= len(data) && data[i+1] == 'r' && data[i+2] == 'u' && data[i+3] == 'e' {
+			return i + 4, Bool, true
 		}
+	case 'f':
+		if i+5 <= len(data) && data[i+1] == 'a' && data[i+2] == 'l' && data[i+3] == 's' && data[i+4] == 'e' {
+			return i + 5, Bool, true
+		}
+	case 'n':
+		if i+4 <= len(data) && data[i+1] == 'u' && data[i+2] == 'l' && data[i+3] == 'l' {
+			return i + 4, Null, true
+		}
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		return skipNumber(data, i), Number, true
+	}
+	return i, Invalid, false
+}
+
+func skipValue(data []byte, i int) (int, bool) {
+	end, _, ok := boundValue(data, i)
+	return end, ok
+}
+
+func skipString(data []byte, i int) (int, bool) {
+	end, _, err := scan.ScanString(data, i)
+	if err != nil {
+		return i, false
+	}
+	return end, true
+}
+
+func skipNumber(data []byte, i int) int {
+	i++
+	for i < len(data) {
+		c := data[i]
+		if (c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-' {
+			i++
+			continue
+		}
+		break
 	}
 	return i
 }
 
-func boundValue(data []byte, i int) (int, Type, error) {
-	if i >= len(data) {
-		return i, Invalid, errUnexpected
-	}
-	switch data[i] {
-	case '{':
-		end, err := skipObject(data, i)
-		return end, Object, err
-	case '[':
-		end, err := skipArray(data, i)
-		return end, Array, err
-	case '"':
-		end, err := skipString(data, i)
-		return end, String, err
-	case 't':
-		if matchLiteral(data, i, "true") {
-			return i + 4, Bool, nil
-		}
-	case 'f':
-		if matchLiteral(data, i, "false") {
-			return i + 5, Bool, nil
-		}
-	case 'n':
-		if matchLiteral(data, i, "null") {
-			return i + 4, Null, nil
-		}
-	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
-		end, err := skipNumber(data, i)
-		return end, Number, err
-	}
-	return i, Invalid, errUnexpected
-}
-
-func skipValue(data []byte, i int) (int, error) {
-	end, _, err := boundValue(data, i)
-	return end, err
-}
-
-func matchLiteral(data []byte, i int, lit string) bool {
-	if i+len(lit) > len(data) {
-		return false
-	}
-	for j := 0; j < len(lit); j++ {
-		if data[i+j] != lit[j] {
-			return false
-		}
-	}
-	return true
-}
-
-func skipString(data []byte, i int) (int, error) {
-	if i >= len(data) || data[i] != '"' {
-		return i, errUnexpected
-	}
+// skipContainer skips {…} or […] with an iterative depth counter.
+func skipContainer(data []byte, i int) (int, bool) {
+	depth := 1
 	i++
 	for i < len(data) {
 		c := data[i]
 		if c == '"' {
-			return i + 1, nil
-		}
-		if c == '\\' {
-			i += 2
+			var ok bool
+			i, ok = skipString(data, i)
+			if !ok {
+				return i, false
+			}
 			continue
 		}
-		if c < 0x20 {
-			return i, errUnexpected
+		if c == '{' || c == '[' {
+			depth++
+		} else if c == '}' || c == ']' {
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
 		}
 		i++
 	}
-	return i, errUnexpected
-}
-
-func skipNumber(data []byte, i int) (int, error) {
-	start := i
-	if data[i] == '-' {
-		i++
-	}
-	if i >= len(data) {
-		return start, errUnexpected
-	}
-	if data[i] == '0' {
-		i++
-	} else if data[i] >= '1' && data[i] <= '9' {
-		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
-			i++
-		}
-	} else {
-		return start, errUnexpected
-	}
-	if i < len(data) && data[i] == '.' {
-		i++
-		if i >= len(data) || data[i] < '0' || data[i] > '9' {
-			return start, errUnexpected
-		}
-		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
-			i++
-		}
-	}
-	if i < len(data) && (data[i] == 'e' || data[i] == 'E') {
-		i++
-		if i < len(data) && (data[i] == '+' || data[i] == '-') {
-			i++
-		}
-		if i >= len(data) || data[i] < '0' || data[i] > '9' {
-			return start, errUnexpected
-		}
-		for i < len(data) && data[i] >= '0' && data[i] <= '9' {
-			i++
-		}
-	}
-	return i, nil
-}
-
-func skipObject(data []byte, i int) (int, error) {
-	if data[i] != '{' {
-		return i, errUnexpected
-	}
-	i++
-	i = skipWS(data, i)
-	if i < len(data) && data[i] == '}' {
-		return i + 1, nil
-	}
-	for {
-		i = skipWS(data, i)
-		var err error
-		i, err = skipString(data, i)
-		if err != nil {
-			return i, err
-		}
-		i = skipWS(data, i)
-		if i >= len(data) || data[i] != ':' {
-			return i, errUnexpected
-		}
-		i++
-		i = skipWS(data, i)
-		i, err = skipValue(data, i)
-		if err != nil {
-			return i, err
-		}
-		i = skipWS(data, i)
-		if i >= len(data) {
-			return i, errUnexpected
-		}
-		switch data[i] {
-		case ',':
-			i++
-		case '}':
-			return i + 1, nil
-		default:
-			return i, errUnexpected
-		}
-	}
-}
-
-func skipArray(data []byte, i int) (int, error) {
-	if data[i] != '[' {
-		return i, errUnexpected
-	}
-	i++
-	i = skipWS(data, i)
-	if i < len(data) && data[i] == ']' {
-		return i + 1, nil
-	}
-	for {
-		var err error
-		i = skipWS(data, i)
-		i, err = skipValue(data, i)
-		if err != nil {
-			return i, err
-		}
-		i = skipWS(data, i)
-		if i >= len(data) {
-			return i, errUnexpected
-		}
-		switch data[i] {
-		case ',':
-			i++
-		case ']':
-			return i + 1, nil
-		default:
-			return i, errUnexpected
-		}
-	}
+	return i, false
 }
 
 func findObjectKey(data []byte, i int, key string) (int, bool) {
-	if data[i] != '{' {
-		return i, false
-	}
+	// i points at '{'
 	i++
 	i = skipWS(data, i)
 	if i < len(data) && data[i] == '}' {
 		return i, false
 	}
-	last := -1
+	keyLen := len(key)
 	for {
 		i = skipWS(data, i)
-		ks := i
-		ke, err := skipString(data, i)
-		if err != nil {
+		if i >= len(data) || data[i] != '"' {
 			return i, false
 		}
-		match := keyEqual(data[ks:ke], key)
+		ks := i
+		ke, ok := skipString(data, i)
+		if !ok {
+			return i, false
+		}
+		match := keyEqualLen(data[ks+1:ke-1], key, keyLen)
 		i = skipWS(data, ke)
 		if i >= len(data) || data[i] != ':' {
 			return i, false
 		}
 		i++
 		i = skipWS(data, i)
-		vs := i
-		ve, err := skipValue(data, i)
-		if err != nil {
-			return i, false
-		}
 		if match {
-			last = vs
+			// First-wins (gjson-compatible): return value start immediately.
+			return i, true
+		}
+		ve, ok := skipValue(data, i)
+		if !ok {
+			return i, false
 		}
 		i = skipWS(data, ve)
 		if i >= len(data) {
@@ -344,10 +241,7 @@ func findObjectKey(data []byte, i int, key string) (int, bool) {
 		case ',':
 			i++
 		case '}':
-			if last < 0 {
-				return i, false
-			}
-			return last, true
+			return i, false
 		default:
 			return i, false
 		}
@@ -355,9 +249,6 @@ func findObjectKey(data []byte, i int, key string) (int, bool) {
 }
 
 func findArrayIndex(data []byte, i int, want int) (int, bool) {
-	if data[i] != '[' {
-		return i, false
-	}
 	i++
 	i = skipWS(data, i)
 	if i < len(data) && data[i] == ']' {
@@ -369,9 +260,9 @@ func findArrayIndex(data []byte, i int, want int) (int, bool) {
 		if idx == want {
 			return i, true
 		}
-		var err error
-		i, err = skipValue(data, i)
-		if err != nil {
+		var ok bool
+		i, ok = skipValue(data, i)
+		if !ok {
 			return i, false
 		}
 		idx++
@@ -404,10 +295,10 @@ func countContainer(data []byte, i int) (int, int, bool) {
 			return 0, i + 1, true
 		}
 		for {
-			var err error
 			i = skipWS(data, i)
-			i, err = skipString(data, i)
-			if err != nil {
+			var ok bool
+			i, ok = skipString(data, i)
+			if !ok {
 				return 0, i, false
 			}
 			i = skipWS(data, i)
@@ -416,8 +307,8 @@ func countContainer(data []byte, i int) (int, int, bool) {
 			}
 			i++
 			i = skipWS(data, i)
-			i, err = skipValue(data, i)
-			if err != nil {
+			i, ok = skipValue(data, i)
+			if !ok {
 				return 0, i, false
 			}
 			n++
@@ -442,10 +333,10 @@ func countContainer(data []byte, i int) (int, int, bool) {
 			return 0, i + 1, true
 		}
 		for {
-			var err error
 			i = skipWS(data, i)
-			i, err = skipValue(data, i)
-			if err != nil {
+			var ok bool
+			i, ok = skipValue(data, i)
+			if !ok {
 				return 0, i, false
 			}
 			n++
@@ -467,21 +358,29 @@ func countContainer(data []byte, i int) (int, int, bool) {
 	}
 }
 
-func keyEqual(jsonStr []byte, key string) bool {
-	if len(jsonStr) < 2 || jsonStr[0] != '"' || jsonStr[len(jsonStr)-1] != '"' {
-		return false
+// keyEqualLen compares a JSON string body (no surrounding quotes) to key.
+func keyEqualLen(inner []byte, key string, keyLen int) bool {
+	if len(inner) == keyLen {
+		for i := 0; i < keyLen; i++ {
+			c := inner[i]
+			if c == '\\' {
+				return slowKeyEqual(inner, key)
+			}
+			if c != key[i] {
+				return false
+			}
+		}
+		return true
 	}
-	inner := jsonStr[1 : len(jsonStr)-1]
-	for _, c := range inner {
-		if c == '\\' {
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\\' {
 			return slowKeyEqual(inner, key)
 		}
 	}
-	return string(inner) == key
+	return false
 }
 
 func slowKeyEqual(inner []byte, key string) bool {
-	// Compare with minimal unescape for common escapes.
 	j := 0
 	for i := 0; i < len(inner); i++ {
 		c := inner[i]
@@ -511,7 +410,7 @@ func slowKeyEqual(inner []byte, key string) bool {
 		case 'f':
 			want = '\f'
 		default:
-			return false // \u keys: fall back via full compare in path package; rare
+			return false
 		}
 		if j >= len(key) || key[j] != want {
 			return false
@@ -520,9 +419,3 @@ func slowKeyEqual(inner []byte, key string) bool {
 	}
 	return j == len(key)
 }
-
-type streamError struct{}
-
-func (streamError) Error() string { return "stream" }
-
-var errUnexpected = streamError{}

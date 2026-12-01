@@ -9,8 +9,10 @@ func (Scalar) Index(data []byte, dst []uint32) ([]uint32, error) {
 }
 
 // ScalarIndex finds structural character offsets with quote/escape awareness.
+// String interiors are validated here so stage2 need not rescan them.
 func ScalarIndex(data []byte, dst []uint32) ([]uint32, error) {
 	inString := false
+	stringStart := 0
 	for i := 0; i < len(data); i++ {
 		c := data[i]
 		if !inString {
@@ -18,22 +20,22 @@ func ScalarIndex(data []byte, dst []uint32) ([]uint32, error) {
 				dst = append(dst, uint32(i))
 				if c == '"' {
 					inString = true
+					stringStart = i
 				}
 			}
 			continue
 		}
-		// Inside string: only unescaped quote is structural.
 		if c == '\\' {
 			if i+1 >= len(data) {
 				return dst, errTruncatedEscape(i)
 			}
-			// Skip escaped byte (including \", \\, \uXXXX handled coarsely:
-			// for quote detection we only need to skip the next byte;
-			// \uXXXX still skips one here — full validate is stage2/unescape.
 			i++
 			continue
 		}
 		if c == '"' {
+			if err := checkStringInner(data[stringStart+1 : i]); err != nil {
+				return dst, &indexError{offset: stringStart, msg: err.Error()}
+			}
 			dst = append(dst, uint32(i))
 			inString = false
 		}
@@ -45,8 +47,8 @@ func ScalarIndex(data []byte, dst []uint32) ([]uint32, error) {
 }
 
 type indexError struct {
-	offset int
 	msg    string
+	offset int
 }
 
 func (e *indexError) Error() string { return e.msg }

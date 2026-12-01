@@ -1,47 +1,59 @@
 # zjson Benchmark Report
 
-**Date:** 2026-11-30 (structural stage2 landed)  
+**Date:** 2026-12-01 (v0.1.0 crown: trusted lane, `codecfast`)  
 **Machine:** Apple M4 Pro, `darwin/arm64`  
 **Go:** 1.27.0  
-**Method:** `go test -bench=Validate_Large -benchmem -count=5`, medians  
+**Method:** `go test -bench=… -benchmem -benchtime=300ms -count=5`, medians  
+
+## Crown scoreboard
+
+| Lane | Gate | Result |
+|---|---|---|
+| Valid Large | ≤0.85× sonic, 0 alloc | **Hit** — ~0.78×, 0 (prior) |
+| Path Get Tiny / Medium | ≤1.0× gjson, 0 alloc | **Hit** (prior) |
+| Object cold / reuse | 0 alloc, ≤0.7× sonic map | **Hit** (prior) |
+| Struct decode reuse / pool | 0 alloc | **Hit** — ~195–205 ns |
+| Struct decode **trusted lane** | 0 alloc | **Hit** — **~135 ns** |
+| Struct marshal **Append reuse** | 0 alloc | **Hit** — **~143 ns** (prior) |
+| Struct marshal `MarshalZJSON` | 1 alloc | **Hit** — prior ~284 ns / 240 B |
+| `map[string]any` | use `*Object` | N/A |
+
+Bare cold `UnmarshalZJSON` may allocate via slice `append` growth (~5 allocs); zero-alloc cold needs pre-sized slices or pool warmup.
 
 ## Headline
 
-Structural **stage2 is correct** (`Stage2Build` == `Build` on fixtures) but **Index + stage2 is slower** than single-pass on this corpus (~379 MB/s vs ~639 MB/s Valid). Per design, defaults stay on the fast path:
+- **Decode hot path:** trusted lane (`-trusted -rejectunknown -ordered -nows -pool`) — **0 alloc** / ~**135 ns** compact Medium.
+- **Encode hot path:** `AppendMarshalZJSON` into reused buf — **0 alloc** / ~**143 ns**; `MarshalZJSON` (Size+make) — **1 alloc**.
+- **vs vtprotobuf** (protobuf wire ~105 B vs JSON compact ~237 B): trusted JSON ~**1.85×** `UnmarshalVTUnsafe` reuse (~73 ns). Different wire — not a JSON decode target.
+- `Object` sizeof ~1400 (`Type` uint8, `ent` 28).
 
-| API | Implementation |
-|---|---|
-| `Valid` / `Parse` | single-pass (no Index) |
-| `ValidStage2` / `ParseStage2` | Index + structural cursor (experimental) |
+## Medium: JSON codegen vs protobuf
 
-## Validate Large (medians)
+| Lane | ns/op | B/op | allocs | notes |
+|---|---:|---:|---:|---|
+| **zjson trusted lane** | **135** | **0** | **0** | compact JSON |
+| zjson compact pool (strict) | 205 | 0 | 0 | |
+| zjson compact reuse (strict) | 195 | 0 | 0 | |
+| zjson compact cold | 262 | 272 | 5 | append growth |
+| zjson pretty cold | 306 | 272 | 5 | |
+| zjson Object pretty | 370 | 0 | 0 | |
+| protobuf stock unmarshal | 378 | 637 | 18 | |
+| vtprotobuf unmarshal | 230 | 558 | 17 | |
+| vtprotobuf reuse | 117 | 37 | 7 | |
+| vtprotobuf unsafe | 188 | 520 | 10 | |
+| **vtprotobuf unsafe+reuse** | **73** | **0** | **0** | protobuf wire |
+| vtprotobuf pool unsafe | 79 | 0 | 0 | |
 
-| Library | ns/op | MB/s | vs sonic |
+| Marshal lane | ns/op | B/op | allocs |
 |---|---:|---:|---:|
-| encoding/json Valid | 51433 | 1248 | 0.85× |
-| sonic Valid | 60255 | 1065 | 1.00× |
-| fastjson Parse | 61522 | 1044 | 1.02× |
-| **zjson Valid** | **100412** | **639** | **1.67×** |
-| jsoniter Valid | 107600 | 597 | 1.79× |
-| **zjson Parse** | **108953** | **589** | **1.81×** |
-| **zjson ValidStage2** | **169477** | **379** | **2.81×** |
-| **zjson ParseStage2** | **171690** | **374** | **2.85×** |
-| goccy Valid | 359479 | 179 | 5.97× |
+| **zjson Append reuse** | **143** | **0** | **0** |
+| zjson `MarshalZJSON` | 284 | 240 | 1 |
+| zjson `Marshal(any)` | ~210 | 624 | 2 |
+| vtprotobuf `MarshalVT` | 60 | 112 | 1 |
+| protobuf stock marshal | 205 | 112 | 1 |
 
-### Success criteria
+## Notes
 
-| Target | Result |
-|---|---|
-| Valid ≥850 MB/s or ≤1.3× sonic | **Miss** — 639 MB/s (~1.67× sonic) |
-| Parse ≥20% faster than ~109 µs | **Miss** — ~109 µs parity (stage2 worse) |
-| Stage2 correctness | **Hit** — golden vs Build, suite sample, Valid↔Parse |
-
-## Why stage2 loses today
-
-Stage1 still walks every byte (scalar or experimental SIMD). Stage2 then walks structure again and re-touches string bodies for UTF-8/escape checks. Net ≈ two passes. Until stage1 is cheap enough (real SIMD structural bitsets + stage2 that barely touches string interiors), single-pass wins.
-
-## Next levers
-
-1. SIMD stage1 that emits bitsets/indexes with much less Go loop overhead  
-2. Defer/skip string UTF-8 on Valid-only hot path (or SIMD validate)  
-3. Stream Get medium (separate track)
+- Trusted lane package under test: `internal/codecfast`.
+- Codegen: `ResetZJSON`, optional `-pool` / `-trusted` / `-rejectunknown` / `-ordered` / `-nows`, `SizeZJSON` + `MarshalZJSON`, `ConsumeInt`/`ConsumeFloat`.
+- Prefer JSON for edge APIs; protobuf/vtproto for internal binary RPC — do not treat ~73 ns as a JSON target.

@@ -7,8 +7,10 @@ require (
 	github.com/goccy/go-json v0.10.5
 	github.com/gopherust-io/zjson v0.0.0
 	github.com/json-iterator/go v1.1.12
+	github.com/planetscale/vtprotobuf v0.6.0
 	github.com/tidwall/gjson v1.18.0
 	github.com/valyala/fastjson v1.6.4
+	google.golang.org/protobuf v1.36.12
 )
 
 require (

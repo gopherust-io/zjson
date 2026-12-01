@@ -1,0 +1,28 @@
+syntax = "proto3";
+package mediumpb;
+option go_package = "github.com/gopherust-io/zjson/bench/pb";
+
+message MediumMeta {
+  bool active = 1;
+  double score = 2;
+}
+
+message MediumItem {
+  string sku = 1;
+  int32 qty = 2;
+  double price = 3;
+}
+
+message MediumUser {
+  int32 id = 1;
+  string name = 2;
+  string email = 3;
+  repeated string roles = 4;
+  MediumMeta meta = 5;
+}
+
+message MediumDoc {
+  MediumUser user = 1;
+  repeated MediumItem items = 2;
+  bool ok = 3;
+}

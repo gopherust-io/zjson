@@ -35,9 +35,9 @@ func (k Kind) String() string {
 
 // Error is a parse error with byte offset.
 type Error struct {
+	Msg    string
 	Offset int
 	Kind   Kind
-	Msg    string
 }
 
 func (e *Error) Error() string {
